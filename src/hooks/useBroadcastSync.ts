@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BroadcastState } from '../types';
+import {
+  getPresentationRequestConstructor,
+  NavigatorWithPresentation,
+  PresentationConnectionLike,
+} from '../utils/presentationTypes';
 
 export type SyncRole = 'controller' | 'tv';
 
@@ -23,11 +28,18 @@ export function useBroadcastSync({
   const [wsConnected, setWsConnected] = useState(false);
   const [tvCount, setTvCount] = useState(0);
   const [controllerCount, setControllerCount] = useState(0);
+  const [presentationConnected, setPresentationConnected] = useState(false);
+  const [castError, setCastError] = useState<string | null>(null);
+  const [canDirectCast] = useState<boolean>(() =>
+    Boolean(getPresentationRequestConstructor())
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const bcRef = useRef<BroadcastChannel | null>(null);
+  const presentationConnsRef = useRef<Set<PresentationConnectionLike>>(new Set());
   const reconnectTimerRef = useRef<number | null>(null);
   const isUnmountedRef = useRef(false);
+  const latestStateRef = useRef<BroadcastState | null>(null);
 
   const callbacksRef = useRef({
     onRemoteState,
@@ -66,8 +78,110 @@ export function useBroadcastSync({
     }
     if (type === 'command' && typeof msg.command === 'string') {
       callbacksRef.current.onRemoteCommand?.(msg.command, msg.payload);
+      return;
+    }
+    if (type === 'state:request' && latestStateRef.current) {
+      const serialized = JSON.stringify({
+        type: 'state:sync',
+        roomId: msg.roomId,
+        state: latestStateRef.current,
+      });
+      for (const conn of presentationConnsRef.current) {
+        if (conn.state === 'connected') {
+          try {
+            conn.send(serialized);
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
   }, []);
+
+  const registerPresentationConnection = useCallback(
+    (conn: PresentationConnectionLike) => {
+      presentationConnsRef.current.add(conn);
+
+      const syncFlag = () => {
+        let anyOpen = false;
+        for (const c of presentationConnsRef.current) {
+          if (c.state === 'connected') anyOpen = true;
+        }
+        setPresentationConnected(anyOpen);
+      };
+
+      conn.onmessage = (event: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+          handleIncoming(parsed);
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      conn.onconnect = () => {
+        syncFlag();
+        setCastError(null);
+        if (role === 'controller' && latestStateRef.current) {
+          try {
+            conn.send(
+              JSON.stringify({
+                type: 'state:sync',
+                roomId,
+                state: latestStateRef.current,
+              })
+            );
+          } catch {
+            // ignore
+          }
+        } else if (role === 'tv') {
+          try {
+            conn.send(JSON.stringify({ type: 'state:request', roomId }));
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      const handleDisconnect = () => {
+        presentationConnsRef.current.delete(conn);
+        syncFlag();
+      };
+
+      conn.onclose = handleDisconnect;
+      conn.onterminate = handleDisconnect;
+
+      if (conn.state === 'connected') {
+        conn.onconnect();
+      }
+    },
+    [handleIncoming, role, roomId]
+  );
+
+  // TV receiver: listen for incoming Chrome/Edge direct Presentation API connections
+  useEffect(() => {
+    if (role !== 'tv') return;
+    const nav = navigator as NavigatorWithPresentation;
+    const receiver = nav.presentation?.receiver;
+    if (!receiver) return;
+
+    let active = true;
+    receiver.connectionList
+      .then((list) => {
+        if (!active) return;
+        list.connections.forEach((conn) => registerPresentationConnection(conn));
+        list.onconnectionavailable = (event) => {
+          registerPresentationConnection(event.connection);
+        };
+      })
+      .catch(() => {
+        // Ignore if not launched as a presentation receiver
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [role, registerPresentationConnection]);
 
   useEffect(() => {
     if (!roomId) return;
@@ -155,16 +269,30 @@ export function useBroadcastSync({
 
   const emit = useCallback(
     (payload: Record<string, unknown>) => {
+      const fullPayload = { ...payload, roomId };
+      const serialized = JSON.stringify(fullPayload);
+
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ ...payload, roomId }));
+        ws.send(serialized);
       }
+
       const bc = bcRef.current;
       if (bc) {
         try {
-          bc.postMessage({ ...payload, roomId, sourceRole: role });
+          bc.postMessage({ ...fullPayload, sourceRole: role });
         } catch {
           // ignore
+        }
+      }
+
+      for (const conn of presentationConnsRef.current) {
+        if (conn.state === 'connected') {
+          try {
+            conn.send(serialized);
+          } catch {
+            // ignore
+          }
         }
       }
     },
@@ -172,7 +300,10 @@ export function useBroadcastSync({
   );
 
   const sendState = useCallback(
-    (state: BroadcastState) => emit({ type: 'state:sync', state }),
+    (state: BroadcastState) => {
+      latestStateRef.current = state;
+      emit({ type: 'state:sync', state });
+    },
     [emit]
   );
 
@@ -182,8 +313,19 @@ export function useBroadcastSync({
   );
 
   const sendScroll = useCallback(
-    (scrollProgress: number, activeLineIndex?: number) =>
-      emit({ type: 'scroll:sync', scrollProgress, activeLineIndex }),
+    (scrollProgress: number, activeLineIndex?: number) => {
+      if (latestStateRef.current) {
+        latestStateRef.current = {
+          ...latestStateRef.current,
+          scrollProgress,
+          activeLineIndex:
+            typeof activeLineIndex === 'number'
+              ? activeLineIndex
+              : latestStateRef.current.activeLineIndex,
+        };
+      }
+      emit({ type: 'scroll:sync', scrollProgress, activeLineIndex });
+    },
     [emit]
   );
 
@@ -194,14 +336,75 @@ export function useBroadcastSync({
 
   const requestState = useCallback(() => emit({ type: 'state:request' }), [emit]);
 
+  const startDirectCast = useCallback(
+    async (tvUrl?: string) => {
+      setCastError(null);
+      const PresentationRequestCtor = getPresentationRequestConstructor();
+      if (!PresentationRequestCtor) {
+        setCastError(
+          'Votre navigateur ne prend pas en charge le cast direct. Utilisez Google Chrome ou Microsoft Edge (menu ⋮ → Caster…).'
+        );
+        return false;
+      }
+
+      const targetUrl =
+        tvUrl || `${window.location.origin}/tv?room=${encodeURIComponent(roomId)}`;
+
+      try {
+        const request = new PresentationRequestCtor([targetUrl]);
+        const connection = await request.start();
+        registerPresentationConnection(connection);
+        return true;
+      } catch (err) {
+        const errorName = err instanceof Error ? err.name : '';
+        if (errorName === 'AbortError') {
+          // User closed the picker without picking a screen
+          return false;
+        }
+        if (errorName === 'NotFoundError') {
+          setCastError(
+            'Aucun téléviseur compatible détecté sur ce réseau. Vérifiez que la TV est allumée sur le même Wi-Fi, ou ouvrez le lien ci-dessous dans le navigateur de la TV.'
+          );
+        } else {
+          setCastError(
+            'Impossible de lancer la diffusion directe depuis cet onglet. Essayez le menu ⋮ → Caster… de Chrome/Edge ou le lien TV ci-dessous.'
+          );
+        }
+        return false;
+      }
+    },
+    [roomId, registerPresentationConnection]
+  );
+
+  const stopDirectCast = useCallback(() => {
+    for (const conn of presentationConnsRef.current) {
+      try {
+        conn.terminate();
+      } catch {
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    presentationConnsRef.current.clear();
+    setPresentationConnected(false);
+  }, []);
+
   return {
     wsConnected,
     tvCount,
     controllerCount,
+    presentationConnected,
+    canDirectCast,
+    castError,
     sendState,
     sendPatch,
     sendScroll,
     sendCommand,
     requestState,
+    startDirectCast,
+    stopDirectCast,
   };
 }

@@ -43,13 +43,14 @@ export const TVReceiverView: React.FC = () => {
     });
   }, []);
 
-  const { wsConnected, controllerCount, sendCommand, requestState } = useBroadcastSync({
-    roomId,
-    role: 'tv',
-    onRemoteState: handleRemoteState,
-    onRemotePatch: handleRemotePatch,
-    onRemoteScroll: handleRemoteScroll,
-  });
+  const { wsConnected, controllerCount, presentationConnected, sendCommand, requestState } =
+    useBroadcastSync({
+      roomId,
+      role: 'tv',
+      onRemoteState: handleRemoteState,
+      onRemotePatch: handleRemotePatch,
+      onRemoteScroll: handleRemoteScroll,
+    });
 
   useEffect(() => {
     if (roomId && wsConnected) {
@@ -183,7 +184,7 @@ export const TVReceiverView: React.FC = () => {
         }`}
       >
         <span className="flex items-center gap-1.5 pr-2 font-mono text-xs text-zinc-300">
-          {controllerCount > 0 && (
+          {(controllerCount > 0 || presentationConnected) && (
             <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
           )}
           {roomId}

@@ -155,7 +155,17 @@ function StudioApp() {
     [readableIndices]
   );
 
-  const { wsConnected, tvCount, sendState, sendScroll } = useBroadcastSync({
+  const {
+    wsConnected,
+    tvCount,
+    presentationConnected,
+    canDirectCast,
+    castError,
+    sendState,
+    sendScroll,
+    startDirectCast,
+    stopDirectCast,
+  } = useBroadcastSync({
     roomId,
     role: 'controller',
     onRemoteCommand: handleRemoteCommand,
@@ -171,13 +181,14 @@ function StudioApp() {
       isPlaying: broadcastState.isPlaying,
       settings: broadcastState.settings,
       tvCount,
+      presentationConnected,
       wsConnected,
     });
     if (key !== lastBroadcastKeyRef.current) {
       lastBroadcastKeyRef.current = key;
       sendState(broadcastState);
     }
-  }, [broadcastState, sendState, tvCount, wsConnected]);
+  }, [broadcastState, sendState, tvCount, presentationConnected, wsConnected]);
 
   const handleScrollChange = useCallback(
     (progress: number, lineIdx: number) => {
@@ -517,12 +528,13 @@ function StudioApp() {
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-[#D4D4D8]">{roomId}</span>
-                {tvCount > 0 && (
+                {(tvCount > 0 || presentationConnected) && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1.5 font-medium text-emerald-400">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      {tvCount} TV connectée{tvCount > 1 ? 's' : ''}
+                      {tvCount + (presentationConnected ? 1 : 0)} TV connectée
+                      {tvCount + (presentationConnected ? 1 : 0) > 1 ? 's' : ''}
                     </span>
                   </>
                 )}
@@ -724,6 +736,11 @@ function StudioApp() {
         roomId={roomId}
         tvCount={tvCount}
         wsConnected={wsConnected}
+        presentationConnected={presentationConnected}
+        canDirectCast={canDirectCast}
+        castError={castError}
+        onStartDirectCast={startDirectCast}
+        onStopDirectCast={stopDirectCast}
         onClose={() => setShowCastModal(false)}
         onRegenerateRoom={handleRegenerateRoom}
       />
