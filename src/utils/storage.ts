@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, PromptDocument, PromptSettings } from '../types';
+import { DEFAULT_SETTINGS, PromptDocument, PromptSettings, ShowPlaylist } from '../types';
 import { STARTER_LIBRARY } from '../data/starterLibrary';
 
 const KEYS = {
@@ -7,6 +7,8 @@ const KEYS = {
   settings: 'tp_pro_settings_v1',
   roomId: 'tp_pro_room_id_v1',
   setlist: 'tp_pro_setlist_v1',
+  playlists: 'tp_pro_playlists_v1',
+  activePlaylistId: 'tp_pro_active_playlist_v1',
 };
 
 export function loadSetlist(fallbackIds: string[] = []): string[] {
@@ -23,6 +25,61 @@ export function loadSetlist(fallbackIds: string[] = []): string[] {
 export function saveSetlist(ids: string[]): void {
   try {
     localStorage.setItem(KEYS.setlist, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPlaylists(fallbackDocIds: string[] = []): ShowPlaylist[] {
+  try {
+    const raw = localStorage.getItem(KEYS.playlists);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed
+          .filter((p): p is ShowPlaylist => Boolean(p && typeof p.id === 'string' && typeof p.name === 'string'))
+          .map((p) => ({
+            ...p,
+            docIds: Array.isArray(p.docIds) ? p.docIds.filter((id) => typeof id === 'string') : [],
+            updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+          }));
+      }
+    }
+  } catch {
+    // Fall back to migrating legacy single setlist
+  }
+
+  const migratedIds = loadSetlist(fallbackDocIds);
+  return [
+    {
+      id: 'pl-default',
+      name: 'Mon spectacle',
+      notes: '',
+      docIds: migratedIds,
+      updatedAt: Date.now(),
+    },
+  ];
+}
+
+export function savePlaylists(playlists: ShowPlaylist[]): void {
+  try {
+    localStorage.setItem(KEYS.playlists, JSON.stringify(playlists));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadActivePlaylistId(fallbackId: string): string {
+  try {
+    return localStorage.getItem(KEYS.activePlaylistId) || fallbackId;
+  } catch {
+    return fallbackId;
+  }
+}
+
+export function saveActivePlaylistId(id: string): void {
+  try {
+    localStorage.setItem(KEYS.activePlaylistId, id);
   } catch {
     // ignore
   }

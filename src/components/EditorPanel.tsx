@@ -1,5 +1,5 @@
 import React from 'react';
-import { Upload } from 'lucide-react';
+import { Upload, Wand2 } from 'lucide-react';
 import { DocumentCategory, PromptDocument } from '../types';
 import { countWords, estimateReadingTime } from '../utils/scriptParser';
 
@@ -7,6 +7,7 @@ interface EditorPanelProps {
   document: PromptDocument;
   onUpdate: (patch: Partial<PromptDocument>) => void;
   onOpenImport: () => void;
+  onTransformToSong: () => void;
   onGoToRemote: () => void;
 }
 
@@ -14,6 +15,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   document,
   onUpdate,
   onOpenImport,
+  onTransformToSong,
   onGoToRemote,
 }) => {
   const words = countWords(document.content);
@@ -36,7 +38,15 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           <span className="tabular-nums">Durée estimée : {duration}</span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onTransformToSong}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+            <span>Mettre en chanson</span>
+          </button>
           <button
             type="button"
             onClick={onOpenImport}

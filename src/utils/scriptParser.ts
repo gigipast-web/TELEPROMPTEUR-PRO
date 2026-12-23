@@ -1,4 +1,4 @@
-import { ScriptLine } from '../types';
+import { PromptDocument, ScriptLine } from '../types';
 import { isChordToken, stripChords } from './chordPro';
 
 const SECTION_PATTERN = /^\[(.+)\]$/;
@@ -38,4 +38,24 @@ export function estimateReadingTime(content: string, wordsPerMinute = 135): stri
   if (mins === 0) return `${secs} s`;
   if (secs === 0) return `${mins} min`;
   return `${mins} min ${String(secs).padStart(2, '0')} s`;
+}
+
+export function estimateDocSeconds(doc: PromptDocument): number {
+  if (doc.kind === 'guitarpro') return 210; // ~3 min 30 estimate for a tab
+  if (doc.kind === 'partition') {
+    const pages = Math.max(1, doc.pageCount || 1);
+    return pages * 75;
+  }
+  const words = countWords(doc.content);
+  if (words === 0) return 0;
+  return Math.max(15, Math.round((words / 135) * 60));
+}
+
+export function formatDurationTotal(totalSeconds: number): string {
+  if (totalSeconds <= 0) return '0 min';
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.round((totalSeconds % 3600) / 60);
+  if (hours > 0) return `${hours} h ${String(mins).padStart(2, '0')}`;
+  if (mins === 0) return '< 1 min';
+  return `~${mins} min`;
 }

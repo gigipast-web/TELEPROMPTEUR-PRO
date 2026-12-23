@@ -1,13 +1,34 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Music, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  Music,
+  Pause,
+  Play,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { deleteAudioTrack, loadAudioTrack, saveAudioTrack } from '../utils/audioStore';
+import {
+  BackingStyle,
+  BackingTrackEngine,
+  getEffectiveProgression,
+} from '../utils/backingSynth';
 
 interface AudioTrackBarProps {
   docId: string;
+  content: string;
+  bpm?: number;
+  defaultBpm?: number;
+  transpose?: number;
   audioName?: string;
   isPlaying: boolean;
   resetSignal: number;
+  activeLineIndex?: number;
+  canExportMusicAI?: boolean;
   onAttachAudioName: (name: string | undefined) => void;
+  onOpenMusicAIExport?: () => void;
 }
 
 function formatTime(secs: number): string {
@@ -19,10 +40,16 @@ function formatTime(secs: number): string {
 
 export const AudioTrackBar: React.FC<AudioTrackBarProps> = ({
   docId,
+  content,
+  bpm,
+  defaultBpm = 96,
+  transpose = 0,
   audioName,
   isPlaying,
   resetSignal,
+  canExportMusicAI = true,
   onAttachAudioName,
+  onOpenMusicAIExport,
 }) => {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -30,8 +57,78 @@ export const AudioTrackBar: React.FC<AudioTrackBarProps> = ({
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
 
+  // Zero-cost local Web Audio backing track state
+  const [synthEnabled, setSynthEnabled] = useState(false);
+  const [synthPreviewing, setSynthPreviewing] = useState(false);
+  const [backingStyle, setBackingStyle] = useState<BackingStyle>('acoustic');
+  const [fallbackMood, setFallbackMood] = useState<'major' | 'minor'>('major');
+  const [chordDisplay, setChordDisplay] = useState<{ current: string; next: string }>({
+    current: '',
+    next: '',
+  });
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const engineRef = useRef<BackingTrackEngine | null>(null);
+
+  const effectiveBpm = bpm && bpm >= 40 ? bpm : defaultBpm;
+
+  const { steps: progression, isFallback } = useMemo(
+    () => getEffectiveProgression(content, transpose, fallbackMood),
+    [content, transpose, fallbackMood]
+  );
+
+  // Sync displayed initial chord
+  useEffect(() => {
+    const first = progression[0]?.chord || 'C';
+    const second = progression[1]?.chord || first;
+    setChordDisplay({ current: first, next: second });
+  }, [progression]);
+
+  // Create/dispose Web Audio engine once
+  useEffect(() => {
+    const engine = new BackingTrackEngine();
+    engineRef.current = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Configure engine whenever parameters change
+  useEffect(() => {
+    engineRef.current?.configure({
+      progression,
+      bpm: effectiveBpm,
+      style: backingStyle,
+      volume: Math.min(1, volume * 0.65),
+      muted,
+      onChordChange: (_idx, current, next) => {
+        setChordDisplay({ current, next });
+      },
+    });
+  }, [progression, effectiveBpm, backingStyle, volume, muted]);
+
+  // Stop local synth preview when switching documents or attaching an MP3
+  useEffect(() => {
+    setSynthPreviewing(false);
+    engineRef.current?.reset();
+  }, [docId, audioUrl]);
+
+  // Start/stop local synth in sync with teleprompter playback (or manual preview)
+  useEffect(() => {
+    const shouldPlay = synthEnabled && !audioUrl && (isPlaying || synthPreviewing);
+    if (shouldPlay) {
+      engineRef.current?.start();
+    } else {
+      engineRef.current?.stop();
+    }
+  }, [synthEnabled, audioUrl, isPlaying, synthPreviewing]);
+
+  // Reset local synth when teleprompter resets
+  useEffect(() => {
+    engineRef.current?.reset();
+  }, [resetSignal]);
 
   // Load audio blob from IndexedDB for current document
   useEffect(() => {
@@ -56,7 +153,7 @@ export const AudioTrackBar: React.FC<AudioTrackBarProps> = ({
     };
   }, [docId]);
 
-  // Sync play/pause with teleprompter
+  // Sync play/pause with teleprompter for attached MP3/WAV
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !audioUrl) return;
@@ -90,6 +187,7 @@ export const AudioTrackBar: React.FC<AudioTrackBarProps> = ({
     const nextUrl = URL.createObjectURL(file);
     setAudioUrl(nextUrl);
     setCurrentTime(0);
+    setSynthPreviewing(false);
     onAttachAudioName(file.name);
   };
 
@@ -202,19 +300,130 @@ export const AudioTrackBar: React.FC<AudioTrackBarProps> = ({
           </div>
         </>
       ) : (
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[#A1A1AA]">
-            <Music className="h-4 w-4 text-[#71717A]" />
-            <span>Aucune piste audio attachée à ce morceau</span>
+        <div className="flex w-full flex-wrap items-center justify-between gap-2.5">
+          {/* Left: local zero-cost Web Audio chord backing track */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-2 text-[#D4D4D8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={synthEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setSynthEnabled(next);
+                  if (!next) setSynthPreviewing(false);
+                }}
+                className="h-3.5 w-3.5 accent-amber-500 cursor-pointer"
+              />
+              <span className="font-medium text-white">Accompagnement local</span>
+            </label>
+
+            {synthEnabled ? (
+              <>
+                <select
+                  value={backingStyle}
+                  onChange={(e) => setBackingStyle(e.target.value as BackingStyle)}
+                  className="rounded-md border border-[#2C303B] bg-[#0E0F12] px-2 py-1 text-xs text-white outline-none focus:border-amber-500 cursor-pointer"
+                  aria-label="Style d'accompagnement"
+                >
+                  <option value="acoustic">Guitare acoustique</option>
+                  <option value="piano">Piano doux</option>
+                  <option value="pop">Pop / Rock</option>
+                  <option value="pad">Nappe / Ballade</option>
+                </select>
+
+                {isFallback && (
+                  <select
+                    value={fallbackMood}
+                    onChange={(e) => setFallbackMood(e.target.value as 'major' | 'minor')}
+                    className="rounded-md border border-[#2C303B] bg-[#0E0F12] px-2 py-1 text-xs text-white outline-none focus:border-amber-500 cursor-pointer"
+                    aria-label="Grille d'accords par défaut"
+                    title="Aucun accord détecté dans le texte : grille par défaut"
+                  >
+                    <option value="major">Majeur (C-G-Am-F)</option>
+                    <option value="minor">Mineur (Am-F-C-G)</option>
+                  </select>
+                )}
+
+                <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                  {chordDisplay.current} → {chordDisplay.next} · {effectiveBpm} BPM
+                </span>
+
+                <button
+                  type="button"
+                  disabled={isPlaying}
+                  onClick={() => setSynthPreviewing((p) => !p)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#343946] bg-[#1C1F26] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#262A34] disabled:opacity-70 disabled:cursor-default cursor-pointer"
+                  title={isPlaying ? 'Synchronisé avec la lecture du téléprompteur' : 'Tester la boucle d’accords'}
+                >
+                  {isPlaying ? (
+                    <>
+                      <Music className="h-3 w-3 text-emerald-400" />
+                      <span>Synchro</span>
+                    </>
+                  ) : synthPreviewing ? (
+                    <>
+                      <Pause className="h-3 w-3 text-amber-400" />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3 w-3 text-amber-400" />
+                      <span>Tester</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMuted((m) => !m)}
+                  className="rounded-md p-1 text-[#A1A1AA] hover:bg-[#262932] hover:text-white cursor-pointer"
+                  aria-label={muted ? 'Activer le son' : 'Couper le son'}
+                >
+                  {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    setMuted(false);
+                    setVolume(Number(e.target.value));
+                  }}
+                  className="studio-slider w-16"
+                  aria-label="Volume d'accompagnement"
+                />
+              </>
+            ) : (
+              <span className="text-[#71717A] hidden sm:inline">
+                (boucle d’accords gratuite hors ligne)
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#343946] bg-[#1C1F26] px-3 py-1.5 font-medium text-[#F4F4F5] hover:bg-[#262A34] transition-colors cursor-pointer"
-          >
-            <Upload className="h-3.5 w-3.5 text-amber-400" />
-            <span>Attacher un MP3 / WAV</span>
-          </button>
+
+          {/* Right: free Suno / Udio bridge + MP3 attach */}
+          <div className="flex flex-wrap items-center gap-2">
+            {canExportMusicAI && onOpenMusicAIExport && (
+              <button
+                type="button"
+                onClick={onOpenMusicAIExport}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 font-medium text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer"
+                title="Copier les paroles et le style pour générer un MP3 gratuitement sur Suno ou Udio"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Suno / Udio (gratuit)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#343946] bg-[#1C1F26] px-3 py-1.5 font-medium text-[#F4F4F5] hover:bg-[#262A34] transition-colors cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5 text-amber-400" />
+              <span>Attacher un MP3 / WAV</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

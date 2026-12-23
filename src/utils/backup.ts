@@ -1,4 +1,4 @@
-import { PartitionPage, PromptDocument, PromptSettings } from '../types';
+import { PartitionPage, PromptDocument, PromptSettings, ShowPlaylist } from '../types';
 import { loadPartitionPages, savePartitionPages } from './partitionStore';
 import {
   base64ToUint8Array,
@@ -12,6 +12,8 @@ export interface LibraryBackup {
   exportedAt: string;
   documents: PromptDocument[];
   setlist: string[];
+  playlists?: ShowPlaylist[];
+  activePlaylistId?: string;
   settings: PromptSettings;
   partitions: Record<string, PartitionPage[]>;
   guitarProFiles?: Record<string, string>;
@@ -20,7 +22,9 @@ export interface LibraryBackup {
 export async function exportFullBackup(
   documents: PromptDocument[],
   setlist: string[],
-  settings: PromptSettings
+  settings: PromptSettings,
+  playlists?: ShowPlaylist[],
+  activePlaylistId?: string
 ): Promise<void> {
   const partitions: Record<string, PartitionPage[]> = {};
   const guitarProFiles: Record<string, string> = {};
@@ -44,6 +48,8 @@ export async function exportFullBackup(
     exportedAt: new Date().toISOString(),
     documents,
     setlist,
+    playlists,
+    activePlaylistId,
     settings,
     partitions,
     guitarProFiles,
@@ -94,6 +100,9 @@ export async function importFullBackup(file: File): Promise<LibraryBackup> {
       typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
     documents: parsed.documents as PromptDocument[],
     setlist: Array.isArray(parsed.setlist) ? parsed.setlist : [],
+    playlists: Array.isArray(parsed.playlists) ? parsed.playlists : undefined,
+    activePlaylistId:
+      typeof parsed.activePlaylistId === 'string' ? parsed.activePlaylistId : undefined,
     settings: parsed.settings as PromptSettings,
     partitions,
     guitarProFiles,

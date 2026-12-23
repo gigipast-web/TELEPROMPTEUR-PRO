@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ListMusic,
   Minimize2,
   Pause,
   Play,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Tv,
   Upload,
   WifiOff,
@@ -17,16 +19,20 @@ import {
   PartitionPage,
   PromptDocument,
   PromptSettings,
+  ShowPlaylist,
 } from './types';
 import {
   generateRoomCode,
   loadActiveDocId,
+  loadActivePlaylistId,
   loadLibrary,
+  loadPlaylists,
   loadRoomId,
-  loadSetlist,
   loadSettings,
   saveActiveDocId,
+  saveActivePlaylistId,
   saveLibrary,
+  savePlaylists,
   saveRoomId,
   saveSetlist,
   saveSettings,
@@ -53,9 +59,16 @@ import { GuitarProCanvas } from './components/GuitarProCanvas';
 import { RemoteControlBar } from './components/RemoteControlBar';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { LibraryPanel } from './components/LibraryPanel';
+import { PlaylistDrawer } from './components/PlaylistDrawer';
 import { EditorPanel } from './components/EditorPanel';
 import { ImportModal, ImportPayload } from './components/ImportModal';
+import {
+  CreationMode,
+  CreationStudioModal,
+  GeneratedDocumentPayload,
+} from './components/CreationStudioModal';
 import { CastTVModal } from './components/CastTVModal';
+import { MusicAIExportModal } from './components/MusicAIExportModal';
 import { TVReceiverView } from './components/TVReceiverView';
 import { MobileRemoteView } from './components/MobileRemoteView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -79,9 +92,14 @@ export default function App() {
 
 function StudioApp() {
   const initialDocs = useMemo(() => loadLibrary(), []);
+  const initialPlaylists = useMemo(
+    () => loadPlaylists(initialDocs.slice(0, 3).map((d) => d.id)),
+    [initialDocs]
+  );
   const [documents, setDocuments] = useState<PromptDocument[]>(initialDocs);
-  const [setlist, setSetlist] = useState<string[]>(() =>
-    loadSetlist(initialDocs.slice(0, 3).map((d) => d.id))
+  const [playlists, setPlaylists] = useState<ShowPlaylist[]>(initialPlaylists);
+  const [activePlaylistId, setActivePlaylistId] = useState<string>(() =>
+    loadActivePlaylistId(initialPlaylists[0].id)
   );
   const [activeDocId, setActiveDocId] = useState<string>(() =>
     loadActiveDocId(initialDocs[0].id)
@@ -90,8 +108,15 @@ function StudioApp() {
   const [roomId, setRoomId] = useState<string>(() => loadRoomId());
 
   const [view, setView] = useState<AppView>('remote');
+  const [librarySection, setLibrarySection] = useState<'all' | 'playlists'>('all');
+  const [libraryKey, setLibraryKey] = useState(0);
   const [showSettings, setShowSettings] = useState(true);
+  const [showPlaylistDrawer, setShowPlaylistDrawer] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showCreationModal, setShowCreationModal] = useState(false);
+  const [creationMode, setCreationMode] = useState<CreationMode>('song-from-idea');
+  const [creationSourceDocId, setCreationSourceDocId] = useState<string | undefined>(undefined);
+  const [showMusicAIModal, setShowMusicAIModal] = useState(false);
   const [showCastModal, setShowCastModal] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(
@@ -109,9 +134,15 @@ function StudioApp() {
   const [activeGuitarProBytes, setActiveGuitarProBytes] = useState<Uint8Array | null>(null);
   const [activeGuitarProBase64, setActiveGuitarProBase64] = useState<string | undefined>(undefined);
   const [activeGuitarProTooLarge, setActiveGuitarProTooLarge] = useState(false);
+  const [autoAdvancePending, setAutoAdvancePending] = useState<{
+    nextDocId: string;
+    nextTitle: string;
+    secondsLeft: number;
+  } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
 
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) || documents[0],
@@ -126,16 +157,23 @@ function StudioApp() {
     [isScoreDoc, activeDoc.content]
   );
 
-  // Ordered valid setlist IDs
+  const activePlaylist = useMemo(
+    () => playlists.find((p) => p.id === activePlaylistId) || playlists[0],
+    [playlists, activePlaylistId]
+  );
+
+  // Ordered valid active playlist IDs
   const validSetlistIds = useMemo(
-    () => setlist.filter((id) => documents.some((d) => d.id === id)),
-    [setlist, documents]
+    () => activePlaylist.docIds.filter((id) => documents.some((d) => d.id === id)),
+    [activePlaylist.docIds, documents]
   );
   const setlistIndex = validSetlistIds.indexOf(activeDoc.id);
   const hasPrevInSetlist = setlistIndex > 0;
   const hasNextInSetlist = setlistIndex >= 0 && setlistIndex < validSetlistIds.length - 1;
   const setlistPosition =
-    setlistIndex >= 0 ? `${setlistIndex + 1} / ${validSetlistIds.length}` : undefined;
+    setlistIndex >= 0
+      ? `${activePlaylist.name} · ${setlistIndex + 1} / ${validSetlistIds.length}`
+      : undefined;
 
   const showNotice = useCallback((message: string) => {
     setStatusNotice(message);
@@ -202,7 +240,13 @@ function StudioApp() {
 
   // Persist locally
   useEffect(() => saveLibrary(documents), [documents]);
-  useEffect(() => saveSetlist(setlist), [setlist]);
+  useEffect(() => {
+    savePlaylists(playlists);
+    if (activePlaylist) saveSetlist(activePlaylist.docIds);
+  }, [playlists, activePlaylist]);
+  useEffect(() => {
+    if (activePlaylist) saveActivePlaylistId(activePlaylist.id);
+  }, [activePlaylist]);
   useEffect(() => {
     if (activeDoc) saveActiveDocId(activeDoc.id);
   }, [activeDoc]);
@@ -226,6 +270,14 @@ function StudioApp() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  const cancelAutoAdvance = useCallback(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearInterval(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+    setAutoAdvancePending(null);
+  }, []);
+
   const cancelCountdown = useCallback(() => {
     if (countdownTimerRef.current !== null) {
       window.clearInterval(countdownTimerRef.current);
@@ -234,9 +286,19 @@ function StudioApp() {
     setCountdownValue(null);
   }, []);
 
-  useEffect(() => () => cancelCountdown(), [cancelCountdown]);
+  useEffect(
+    () => () => {
+      cancelCountdown();
+      cancelAutoAdvance();
+    },
+    [cancelCountdown, cancelAutoAdvance]
+  );
 
   const handleTogglePlay = useCallback(() => {
+    if (autoAdvancePending) {
+      cancelAutoAdvance();
+      return;
+    }
     if (countdownValue !== null) {
       cancelCountdown();
       return;
@@ -260,15 +322,14 @@ function StudioApp() {
     } else {
       setIsPlaying(true);
     }
-  }, [countdownValue, isPlaying, settings.countdownSeconds, cancelCountdown]);
-
-  const handleReachEnd = useCallback(() => setIsPlaying(false), []);
+  }, [autoAdvancePending, cancelAutoAdvance, countdownValue, isPlaying, settings.countdownSeconds, cancelCountdown]);
 
   const handleSelectDoc = useCallback(
-    (docId: string, stayInView = false) => {
+    (docId: string, stayInView = false, autoPlay = false) => {
       cancelCountdown();
+      cancelAutoAdvance();
       setActiveDocId(docId);
-      setIsPlaying(false);
+      setIsPlaying(autoPlay);
       setScrollProgress(0);
       setResetSignal((s) => s + 1);
       const doc = documents.find((d) => d.id === docId);
@@ -282,8 +343,52 @@ function StudioApp() {
       }
       if (!stayInView) setView('remote');
     },
-    [documents, cancelCountdown]
+    [documents, cancelCountdown, cancelAutoAdvance]
   );
+
+  const handleReachEnd = useCallback(() => {
+    setIsPlaying(false);
+    if (!settings.autoAdvancePlaylist || !hasNextInSetlist) return;
+
+    const nextId = validSetlistIds[setlistIndex + 1];
+    const nextDoc = documents.find((d) => d.id === nextId);
+    if (!nextDoc) return;
+
+    const delay = Math.max(0, settings.autoAdvanceDelaySeconds ?? 3);
+    if (delay === 0) {
+      handleSelectDoc(nextId, true, true);
+      showNotice(`Enchaînement : ${nextDoc.title}`);
+      return;
+    }
+
+    cancelAutoAdvance();
+    let remaining = delay;
+    setAutoAdvancePending({ nextDocId: nextId, nextTitle: nextDoc.title, secondsLeft: remaining });
+    autoAdvanceTimerRef.current = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        cancelAutoAdvance();
+        handleSelectDoc(nextId, true, true);
+        showNotice(`Enchaînement : ${nextDoc.title}`);
+      } else {
+        setAutoAdvancePending({
+          nextDocId: nextId,
+          nextTitle: nextDoc.title,
+          secondsLeft: remaining,
+        });
+      }
+    }, 1000);
+  }, [
+    settings.autoAdvancePlaylist,
+    settings.autoAdvanceDelaySeconds,
+    hasNextInSetlist,
+    validSetlistIds,
+    setlistIndex,
+    documents,
+    handleSelectDoc,
+    cancelAutoAdvance,
+    showNotice,
+  ]);
 
   const handlePrevSetlistDoc = useCallback(() => {
     const seq = validSetlistIds.length > 0 ? validSetlistIds : documents.map((d) => d.id);
@@ -450,6 +555,7 @@ function StudioApp() {
 
   const handleReset = useCallback(() => {
     cancelCountdown();
+    cancelAutoAdvance();
     setIsPlaying(false);
     setScrollProgress(0);
     setResetSignal((s) => s + 1);
@@ -460,7 +566,7 @@ function StudioApp() {
         : readableIndices[0] ?? 0;
     setActiveLineIndex(first);
     sendScroll(0, first);
-  }, [cancelCountdown, isGuitarProDoc, isPartitionDoc, activeDoc.guitarProTrackIndex, readableIndices, sendScroll]);
+  }, [cancelCountdown, cancelAutoAdvance, isGuitarProDoc, isPartitionDoc, activeDoc.guitarProTrackIndex, readableIndices, sendScroll]);
   handleResetRef.current = handleReset;
 
   const handleSpeedDelta = useCallback(
@@ -597,7 +703,15 @@ function StudioApp() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTextEntryElement(e.target) || showImportModal || showCastModal) return;
+      if (
+        isTextEntryElement(e.target) ||
+        showImportModal ||
+        showCastModal ||
+        showCreationModal ||
+        showMusicAIModal
+      ) {
+        return;
+      }
 
       const isSpace = e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar';
       if (isSpace) {
@@ -660,6 +774,8 @@ function StudioApp() {
   }, [
     showImportModal,
     showCastModal,
+    showCreationModal,
+    showMusicAIModal,
     isScoreDoc,
     handleTogglePlay,
     handleSpeedDelta,
@@ -691,6 +807,55 @@ function StudioApp() {
     setIsPlaying(false);
     setScrollProgress(0);
     setView('editor');
+  };
+
+  const openCreationStudio = (mode: CreationMode = 'song-from-idea', sourceDocId?: string) => {
+    setCreationMode(mode);
+    setCreationSourceDocId(sourceDocId);
+    setShowCreationModal(true);
+  };
+
+  const handleSaveGeneratedDoc = (
+    payload: GeneratedDocumentPayload,
+    options: { addToPlaylist: boolean; targetView: 'remote' | 'editor' }
+  ) => {
+    const newId = `doc-${Date.now()}`;
+    const created: PromptDocument = {
+      id: newId,
+      title: payload.title,
+      author: payload.author,
+      category: payload.category,
+      kind: 'text',
+      bpm: payload.bpm,
+      content: payload.content,
+      updatedAt: Date.now(),
+    };
+    setDocuments((prev) => [created, ...prev]);
+    if (options.addToPlaylist) {
+      setPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === activePlaylist.id
+            ? { ...pl, docIds: [...pl.docIds, newId], updatedAt: Date.now() }
+            : pl
+        )
+      );
+    }
+    setActivePartitionPages([]);
+    setActiveGuitarProBytes(null);
+    setActiveGuitarProBase64(undefined);
+    setActiveDocId(newId);
+    setIsPlaying(false);
+    setScrollProgress(0);
+    setResetSignal((s) => s + 1);
+    const nextIndices = getReadableLineIndices(parseScriptLines(payload.content));
+    setActiveLineIndex(nextIndices[0] ?? 0);
+    setShowCreationModal(false);
+    setView(options.targetView);
+    showNotice(
+      options.addToPlaylist
+        ? `« ${created.title} » enregistré et ajouté à « ${activePlaylist.name} ».`
+        : `« ${created.title} » enregistré dans votre bibliothèque.`
+    );
   };
 
   const handleImportDoc = (payload: ImportPayload) => {
@@ -782,7 +947,12 @@ function StudioApp() {
     void deleteAudioTrack(docId);
     const next = documents.filter((d) => d.id !== docId);
     setDocuments(next);
-    setSetlist((prev) => prev.filter((id) => id !== docId));
+    setPlaylists((prev) =>
+      prev.map((pl) => ({
+        ...pl,
+        docIds: pl.docIds.filter((id) => id !== docId),
+      }))
+    );
     if (activeDocId === docId) {
       setActiveDocId(next[0].id);
       setIsPlaying(false);
@@ -790,25 +960,122 @@ function StudioApp() {
     }
   };
 
-  const handleToggleSetlist = (docId: string) => {
-    setSetlist((prev) =>
-      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+  const handleCreatePlaylist = (name: string, notes = '') => {
+    const newPl: ShowPlaylist = {
+      id: `pl-${Date.now()}`,
+      name,
+      notes,
+      docIds: [],
+      updatedAt: Date.now(),
+    };
+    setPlaylists((prev) => [...prev, newPl]);
+    setActivePlaylistId(newPl.id);
+    showNotice(`Playlist « ${name} » créée.`);
+  };
+
+  const handleUpdatePlaylist = (
+    playlistId: string,
+    patch: Partial<Pick<ShowPlaylist, 'name' | 'notes'>>
+  ) => {
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId ? { ...pl, ...patch, updatedAt: Date.now() } : pl
+      )
     );
   };
 
-  const handleMoveSetlistItem = (docId: string, direction: -1 | 1) => {
-    setSetlist((prev) => {
-      const idx = prev.indexOf(docId);
-      const nextIdx = idx + direction;
-      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
-      const copy = [...prev];
-      [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
-      return copy;
-    });
+  const handleDuplicatePlaylist = (playlistId: string) => {
+    const src = playlists.find((p) => p.id === playlistId);
+    if (!src) return;
+    const copy: ShowPlaylist = {
+      ...src,
+      id: `pl-${Date.now()}`,
+      name: `${src.name} (copie)`,
+      docIds: [...src.docIds],
+      updatedAt: Date.now(),
+    };
+    setPlaylists((prev) => [...prev, copy]);
+    setActivePlaylistId(copy.id);
+    showNotice(`Playlist « ${copy.name} » créée.`);
+  };
+
+  const handleDeletePlaylist = (playlistId: string) => {
+    if (playlists.length <= 1) return;
+    const next = playlists.filter((p) => p.id !== playlistId);
+    setPlaylists(next);
+    if (activePlaylistId === playlistId) {
+      setActivePlaylistId(next[0].id);
+    }
+  };
+
+  const handleToggleInPlaylist = (docId: string) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== activePlaylist.id) return pl;
+        const exists = pl.docIds.includes(docId);
+        return {
+          ...pl,
+          docIds: exists ? pl.docIds.filter((id) => id !== docId) : [...pl.docIds, docId],
+          updatedAt: Date.now(),
+        };
+      })
+    );
+  };
+
+  const handleAddToPlaylist = (docId: string) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== activePlaylist.id || pl.docIds.includes(docId)) return pl;
+        return { ...pl, docIds: [...pl.docIds, docId], updatedAt: Date.now() };
+      })
+    );
+  };
+
+  const handleMovePlaylistItem = (docId: string, direction: -1 | 1) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== activePlaylist.id) return pl;
+        const idx = pl.docIds.indexOf(docId);
+        const nextIdx = idx + direction;
+        if (idx < 0 || nextIdx < 0 || nextIdx >= pl.docIds.length) return pl;
+        const copy = [...pl.docIds];
+        [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+        return { ...pl, docIds: copy, updatedAt: Date.now() };
+      })
+    );
+  };
+
+  const handleReorderPlaylistItems = (fromIndex: number, toIndex: number) => {
+    setPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== activePlaylist.id) return pl;
+        const valid = pl.docIds.filter((id) => documents.some((d) => d.id === id));
+        if (fromIndex < 0 || toIndex < 0 || fromIndex >= valid.length || toIndex >= valid.length) {
+          return pl;
+        }
+        const [moved] = valid.splice(fromIndex, 1);
+        valid.splice(toIndex, 0, moved);
+        return { ...pl, docIds: valid, updatedAt: Date.now() };
+      })
+    );
+  };
+
+  const handleClearPlaylist = () => {
+    setPlaylists((prev) =>
+      prev.map((pl) => (pl.id === activePlaylist.id ? { ...pl, docIds: [], updatedAt: Date.now() } : pl))
+    );
+  };
+
+  const handleLaunchPlaylist = () => {
+    const firstId = activePlaylist.docIds.find((id) => documents.some((d) => d.id === id));
+    if (firstId) {
+      handleSelectDoc(firstId, false);
+      showNotice(`Spectacle « ${activePlaylist.name} » lancé.`);
+    }
   };
 
   const handleExportBackup = () => {
-    void exportFullBackup(documents, setlist, settings)
+    void exportFullBackup(documents, activePlaylist.docIds, settings, playlists, activePlaylist.id)
       .then(() => showNotice('Sauvegarde exportée avec succès.'))
       .catch(() => showNotice('Impossible d’exporter la sauvegarde.'));
   };
@@ -817,7 +1084,24 @@ function StudioApp() {
     void importFullBackup(file)
       .then((backup) => {
         setDocuments(backup.documents);
-        setSetlist(backup.setlist);
+        if (backup.playlists && backup.playlists.length > 0) {
+          setPlaylists(backup.playlists);
+          setActivePlaylistId(
+            backup.activePlaylistId && backup.playlists.some((p) => p.id === backup.activePlaylistId)
+              ? backup.activePlaylistId
+              : backup.playlists[0].id
+          );
+        } else {
+          const migrated: ShowPlaylist = {
+            id: 'pl-restored',
+            name: 'Mon spectacle',
+            notes: '',
+            docIds: backup.setlist || [],
+            updatedAt: Date.now(),
+          };
+          setPlaylists([migrated]);
+          setActivePlaylistId(migrated.id);
+        }
         if (backup.settings) setSettings((prev) => ({ ...prev, ...backup.settings }));
         setActiveDocId(backup.documents[0].id);
         setIsPlaying(false);
@@ -924,7 +1208,7 @@ function StudioApp() {
                 {setlistPosition && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono text-[#D4D4D8]">Setlist {setlistPosition}</span>
+                    <span className="font-mono text-[#D4D4D8]">{setlistPosition}</span>
                   </>
                 )}
                 <span aria-hidden="true">·</span>
@@ -954,7 +1238,7 @@ function StudioApp() {
                 />
               )}
 
-              {/* Quick Setlist Prev / Next buttons */}
+              {/* Quick Playlist drawer + Prev / Next buttons */}
               <div className="inline-flex items-center rounded-lg border border-[#2C303B] bg-[#16181D] p-0.5">
                 <button
                   type="button"
@@ -968,6 +1252,15 @@ function StudioApp() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowPlaylistDrawer(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#E4E4E7] hover:bg-[#262932] hover:text-white cursor-pointer"
+                  title="Ouvrir le programme du spectacle"
+                >
+                  <ListMusic className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="hidden sm:inline">Playlist</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleNextSetlistDoc}
                   disabled={!hasNextInSetlist && validSetlistIds.length > 0}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#D4D4D8] hover:bg-[#262932] hover:text-white disabled:opacity-30 cursor-pointer"
@@ -977,6 +1270,16 @@ function StudioApp() {
                   <SkipForward className="h-3.5 w-3.5" />
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => openCreationStudio('song-from-idea')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Créer un texte ou une chanson"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Créer</span>
+              </button>
 
               <button
                 type="button"
@@ -1154,10 +1457,17 @@ function StudioApp() {
             {!isGuitarProDoc && (
               <AudioTrackBar
                 docId={activeDoc.id}
+                content={activeDoc.content}
+                bpm={activeDoc.bpm}
+                defaultBpm={settings.metronomeBpm}
+                transpose={activeDoc.transpose || 0}
                 audioName={activeDoc.audioName}
                 isPlaying={isPlaying}
                 resetSignal={resetSignal}
+                activeLineIndex={activeLineIndex}
+                canExportMusicAI={!isScoreDoc}
                 onAttachAudioName={(name) => handleUpdateActiveDoc({ audioName: name })}
+                onOpenMusicAIExport={() => setShowMusicAIModal(true)}
               />
             )}
 
@@ -1166,7 +1476,7 @@ function StudioApp() {
               <span>Espace : Lecture / Pause</span>
               <span>↑ / ↓ : {isGuitarProDoc ? 'Piste' : isPartitionDoc ? 'Page' : 'Ligne'}</span>
               <span>+ / - : {isGuitarProDoc ? 'Tempo' : 'Vitesse'}</span>
-              <span>Alt + ← / → : Setlist</span>
+              <span>Alt + ← / → : Playlist</span>
               <span>Maj + ↑ / ↓ : {isScoreDoc ? 'Zoom' : 'Taille'}</span>
               <span>H / V : Inversion</span>
               <span>F : Plein écran</span>
@@ -1251,6 +1561,7 @@ function StudioApp() {
                 document={activeDoc}
                 onUpdate={handleUpdateActiveDoc}
                 onOpenImport={() => setShowImportModal(true)}
+                onTransformToSong={() => openCreationStudio('song-from-text', activeDoc.id)}
                 onGoToRemote={() => setView('remote')}
               />
               <div className="flex h-[64vh] min-h-[460px] max-h-[700px] flex-col gap-3">
@@ -1284,31 +1595,90 @@ function StudioApp() {
             </div>
           ))}
 
-        {/* Library & Setlist View */}
+        {/* Library & Playlists View */}
         {view === 'library' && (
           <LibraryPanel
+            key={libraryKey}
             documents={documents}
-            setlist={setlist}
+            playlists={playlists}
+            activePlaylist={activePlaylist}
             activeDocId={activeDoc.id}
+            initialSection={librarySection}
             onSelect={(id) => handleSelectDoc(id)}
             onCreateNew={handleCreateNewDoc}
+            onOpenCreation={() => openCreationStudio('song-from-idea')}
             onOpenImport={() => setShowImportModal(true)}
             onDuplicate={handleDuplicateDoc}
             onDelete={handleDeleteDoc}
-            onToggleSetlist={handleToggleSetlist}
-            onMoveSetlistItem={handleMoveSetlistItem}
-            onClearSetlist={() => setSetlist([])}
+            onSelectPlaylist={setActivePlaylistId}
+            onCreatePlaylist={handleCreatePlaylist}
+            onUpdatePlaylist={handleUpdatePlaylist}
+            onDuplicatePlaylist={handleDuplicatePlaylist}
+            onDeletePlaylist={handleDeletePlaylist}
+            onToggleInPlaylist={handleToggleInPlaylist}
+            onAddToPlaylist={handleAddToPlaylist}
+            onMovePlaylistItem={handleMovePlaylistItem}
+            onReorderPlaylistItems={handleReorderPlaylistItems}
+            onClearPlaylist={handleClearPlaylist}
+            onLaunchPlaylist={handleLaunchPlaylist}
+            autoAdvanceEnabled={Boolean(settings.autoAdvancePlaylist)}
+            autoAdvanceDelay={settings.autoAdvanceDelaySeconds ?? 3}
+            onToggleAutoAdvance={(enabled) => updateSettings({ autoAdvancePlaylist: enabled })}
+            onChangeAutoAdvanceDelay={(seconds) =>
+              updateSettings({ autoAdvanceDelaySeconds: seconds })
+            }
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
           />
         )}
       </main>
 
-      {/* Modals */}
+      {/* Modals & Drawers */}
+      <PlaylistDrawer
+        isOpen={showPlaylistDrawer}
+        playlists={playlists}
+        activePlaylist={activePlaylist}
+        documents={documents}
+        activeDocId={activeDoc.id}
+        autoAdvanceEnabled={Boolean(settings.autoAdvancePlaylist)}
+        autoAdvanceDelay={settings.autoAdvanceDelaySeconds ?? 3}
+        onToggleAutoAdvance={(enabled) => updateSettings({ autoAdvancePlaylist: enabled })}
+        onChangeAutoAdvanceDelay={(seconds) =>
+          updateSettings({ autoAdvanceDelaySeconds: seconds })
+        }
+        onSelectPlaylist={setActivePlaylistId}
+        onSelectDoc={(id) => handleSelectDoc(id)}
+        onManagePlaylists={() => {
+          setLibrarySection('playlists');
+          setLibraryKey((k) => k + 1);
+          setView('library');
+        }}
+        onClose={() => setShowPlaylistDrawer(false)}
+      />
+
       <ImportModal
         isOpen={showImportModal}
         onClose={() => setShowImportModal(false)}
         onImport={handleImportDoc}
+      />
+
+      <CreationStudioModal
+        isOpen={showCreationModal}
+        initialMode={creationMode}
+        initialSourceDocId={creationSourceDocId}
+        documents={documents}
+        activePlaylistName={activePlaylist.name}
+        onClose={() => setShowCreationModal(false)}
+        onSave={handleSaveGeneratedDoc}
+      />
+
+      <MusicAIExportModal
+        isOpen={showMusicAIModal}
+        title={activeDoc.title}
+        author={activeDoc.author}
+        bpm={activeDoc.bpm || settings.metronomeBpm}
+        content={activeDoc.content}
+        onClose={() => setShowMusicAIModal(false)}
       />
 
       <CastTVModal
@@ -1324,6 +1694,36 @@ function StudioApp() {
         onClose={() => setShowCastModal(false)}
         onRegenerateRoom={handleRegenerateRoom}
       />
+
+      {/* Auto-advance transition banner */}
+      {autoAdvancePending && (
+        <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-xl border border-amber-500/50 bg-[#16181D] px-5 py-3 text-sm text-white shadow-2xl">
+          <span>
+            Suite : <strong className="text-amber-300">{autoAdvancePending.nextTitle}</strong> dans{' '}
+            <span className="font-mono font-semibold tabular-nums">
+              {autoAdvancePending.secondsLeft} s
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const id = autoAdvancePending.nextDocId;
+              cancelAutoAdvance();
+              handleSelectDoc(id, true, true);
+            }}
+            className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-semibold text-[#0E0F12] hover:bg-amber-400 cursor-pointer"
+          >
+            Maintenant
+          </button>
+          <button
+            type="button"
+            onClick={cancelAutoAdvance}
+            className="rounded-lg border border-[#343946] px-3 py-1 text-xs font-medium text-[#D4D4D8] hover:bg-[#262A34] cursor-pointer"
+          >
+            Annuler
+          </button>
+        </div>
+      )}
 
       {/* Status notice toast */}
       {statusNotice && (

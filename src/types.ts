@@ -60,6 +60,8 @@ export interface PromptSettings {
   metronomeEnabled: boolean; // visual beat indicator
   metronomeSound: boolean; // optional Web Audio click
   metronomeBpm: number; // default BPM when doc has none (40..220)
+  autoAdvancePlaylist: boolean; // auto-play next song when current finishes
+  autoAdvanceDelaySeconds: number; // pause between chained tracks (0, 3, 5, 10)
 }
 
 export interface ScriptLine {
@@ -93,6 +95,14 @@ export interface BroadcastState {
   updatedAt: number;
 }
 
+export interface ShowPlaylist {
+  id: string;
+  name: string;
+  notes?: string;
+  docIds: string[];
+  updatedAt: number;
+}
+
 export type AppView = 'remote' | 'editor' | 'library';
 
 export const DEFAULT_SETTINGS: PromptSettings = {
@@ -123,6 +133,8 @@ export const DEFAULT_SETTINGS: PromptSettings = {
   metronomeEnabled: false,
   metronomeSound: false,
   metronomeBpm: 96,
+  autoAdvancePlaylist: false,
+  autoAdvanceDelaySeconds: 3,
 };
 
 export const COLOR_PRESETS: Array<{

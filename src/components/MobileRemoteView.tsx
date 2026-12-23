@@ -120,7 +120,7 @@ export const MobileRemoteView: React.FC = () => {
             {state?.title || 'En attente du PC…'}
           </h1>
           {state?.setlistPosition && (
-            <p className="text-xs text-[#A1A1AA]">Setlist · {state.setlistPosition}</p>
+            <p className="text-xs text-[#A1A1AA]">{state.setlistPosition}</p>
           )}
         </div>
 
