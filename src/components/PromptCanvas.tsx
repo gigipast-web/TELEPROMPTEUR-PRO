@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { PromptSettings, ScriptFont } from '../types';
 import { parseScriptLines } from '../utils/scriptParser';
+import { parseChordProLine } from '../utils/chordPro';
+import { CountdownOverlay } from './CountdownOverlay';
 
 interface PromptCanvasProps {
   title: string;
@@ -9,6 +11,9 @@ interface PromptCanvasProps {
   scrollProgress: number;
   activeLineIndex: number;
   settings: PromptSettings;
+  transpose?: number;
+  countdownValue?: number | null;
+  onCancelCountdown?: () => void;
   isTVView?: boolean;
   onScrollChange?: (progress: number, activeLineIndex: number) => void;
   onLineClick?: (lineIndex: number) => void;
@@ -29,6 +34,9 @@ export const PromptCanvas: React.FC<PromptCanvasProps> = ({
   scrollProgress,
   activeLineIndex,
   settings,
+  transpose = 0,
+  countdownValue = null,
+  onCancelCountdown,
   isTVView = false,
   onScrollChange,
   onLineClick,
@@ -396,6 +404,8 @@ export const PromptCanvas: React.FC<PromptCanvasProps> = ({
               (settings.mode === 'karaoke' && isActive) ||
               (settings.mode === 'teleprompter' && settings.highlightActiveLine && isActive);
 
+            const parsedChordLine = parseChordProLine(line.text, transpose);
+
             return (
               <div
                 key={`line-${line.index}`}
@@ -409,7 +419,9 @@ export const PromptCanvas: React.FC<PromptCanvasProps> = ({
                 }`}
                 style={{
                   fontSize: `${effectiveFontSize}px`,
-                  lineHeight: settings.lineHeight,
+                  lineHeight: parsedChordLine.hasChords && settings.showChords
+                    ? Math.max(1.3, settings.lineHeight * 0.92)
+                    : settings.lineHeight,
                   opacity,
                   color:
                     settings.mode === 'karaoke' && isActive
@@ -420,12 +432,40 @@ export const PromptCanvas: React.FC<PromptCanvasProps> = ({
                     : 'transparent',
                 }}
               >
-                {line.text}
+                {parsedChordLine.hasChords ? (
+                  settings.showChords ? (
+                    <span className="inline-flex flex-wrap items-end justify-center gap-x-0.5">
+                      {parsedChordLine.segments.map((seg, idx) => (
+                        <span
+                          key={idx}
+                          className="inline-flex flex-col items-start whitespace-pre"
+                        >
+                          <span
+                            className="font-mono font-bold leading-none mb-1 min-h-[1em]"
+                            style={{
+                              fontSize: `${Math.max(14, Math.round(effectiveFontSize * 0.46))}px`,
+                              color: settings.highlightColor,
+                            }}
+                          >
+                            {seg.chord || '\u00A0'}
+                          </span>
+                          <span>{seg.lyric || (seg.chord ? '\u00A0' : '')}</span>
+                        </span>
+                      ))}
+                    </span>
+                  ) : (
+                    parsedChordLine.segments.map((s) => s.lyric).join('')
+                  )
+                ) : (
+                  line.text
+                )}
               </div>
             );
           })}
         </div>
       </div>
+
+      <CountdownOverlay value={countdownValue} onCancel={onCancelCountdown} />
     </div>
   );
 };

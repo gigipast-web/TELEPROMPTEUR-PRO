@@ -82,7 +82,15 @@ async function importPdf(file: File): Promise<ImportedFileResult> {
 
 export async function importDocumentFile(file: File): Promise<ImportedFileResult> {
   const name = file.name.toLowerCase();
-  if (name.endsWith('.txt') || name.endsWith('.md') || file.type === 'text/plain') {
+  if (
+    name.endsWith('.txt') ||
+    name.endsWith('.md') ||
+    name.endsWith('.cho') ||
+    name.endsWith('.chopro') ||
+    name.endsWith('.pro') ||
+    name.endsWith('.crd') ||
+    file.type === 'text/plain'
+  ) {
     return importTxt(file);
   }
   if (name.endsWith('.docx')) {

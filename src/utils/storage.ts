@@ -6,7 +6,27 @@ const KEYS = {
   activeDocId: 'tp_pro_active_doc_v1',
   settings: 'tp_pro_settings_v1',
   roomId: 'tp_pro_room_id_v1',
+  setlist: 'tp_pro_setlist_v1',
 };
+
+export function loadSetlist(fallbackIds: string[] = []): string[] {
+  try {
+    const raw = localStorage.getItem(KEYS.setlist);
+    if (!raw) return fallbackIds;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : fallbackIds;
+  } catch {
+    return fallbackIds;
+  }
+}
+
+export function saveSetlist(ids: string[]): void {
+  try {
+    localStorage.setItem(KEYS.setlist, JSON.stringify(ids));
+  } catch {
+    // ignore
+  }
+}
 
 export function loadLibrary(): PromptDocument[] {
   try {

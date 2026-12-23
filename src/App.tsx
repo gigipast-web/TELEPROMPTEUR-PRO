@@ -1,10 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Minimize2, Pause, Play, SlidersHorizontal, Tv, Upload, WifiOff } from 'lucide-react';
+import {
+  Minimize2,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Tv,
+  Upload,
+  WifiOff,
+} from 'lucide-react';
 import {
   AppView,
   BroadcastState,
   DisplayMode,
-  DocumentCategory,
+  PartitionPage,
   PromptDocument,
   PromptSettings,
 } from './types';
@@ -13,32 +23,55 @@ import {
   loadActiveDocId,
   loadLibrary,
   loadRoomId,
+  loadSetlist,
   loadSettings,
   saveActiveDocId,
   saveLibrary,
   saveRoomId,
+  saveSetlist,
   saveSettings,
 } from './utils/storage';
+import {
+  deletePartitionPages,
+  loadPartitionPages,
+  savePartitionPages,
+} from './utils/partitionStore';
+import {
+  deleteGuitarProFile,
+  loadGuitarProFile,
+  saveGuitarProFile,
+  uint8ArrayToBase64,
+} from './utils/guitarProStore';
+import { deleteAudioTrack } from './utils/audioStore';
+import { exportFullBackup, importFullBackup } from './utils/backup';
+import { contentHasChords } from './utils/chordPro';
 import { getReadableLineIndices, parseScriptLines } from './utils/scriptParser';
 import { useBroadcastSync } from './hooks/useBroadcastSync';
 import { PromptCanvas } from './components/PromptCanvas';
+import { PartitionCanvas } from './components/PartitionCanvas';
+import { GuitarProCanvas } from './components/GuitarProCanvas';
 import { RemoteControlBar } from './components/RemoteControlBar';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { LibraryPanel } from './components/LibraryPanel';
 import { EditorPanel } from './components/EditorPanel';
-import { ImportModal } from './components/ImportModal';
+import { ImportModal, ImportPayload } from './components/ImportModal';
 import { CastTVModal } from './components/CastTVModal';
 import { TVReceiverView } from './components/TVReceiverView';
+import { MobileRemoteView } from './components/MobileRemoteView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { AudioTrackBar } from './components/AudioTrackBar';
+import { MetronomeBadge } from './components/MetronomeBadge';
 
 export default function App() {
-  const isTVRoute =
-    typeof window !== 'undefined' &&
-    (window.location.pathname.startsWith('/tv') ||
-      window.location.search.includes('view=tv'));
-
-  if (isTVRoute) {
-    return <TVReceiverView />;
+  if (typeof window !== 'undefined') {
+    const path = window.location.pathname;
+    const search = window.location.search;
+    if (path.startsWith('/tv') || search.includes('view=tv')) {
+      return <TVReceiverView />;
+    }
+    if (path.startsWith('/remote') || search.includes('view=remote')) {
+      return <MobileRemoteView />;
+    }
   }
 
   return <StudioApp />;
@@ -47,6 +80,9 @@ export default function App() {
 function StudioApp() {
   const initialDocs = useMemo(() => loadLibrary(), []);
   const [documents, setDocuments] = useState<PromptDocument[]>(initialDocs);
+  const [setlist, setSetlist] = useState<string[]>(() =>
+    loadSetlist(initialDocs.slice(0, 3).map((d) => d.id))
+  );
   const [activeDocId, setActiveDocId] = useState<string>(() =>
     loadActiveDocId(initialDocs[0].id)
   );
@@ -57,22 +93,96 @@ function StudioApp() {
   const [showSettings, setShowSettings] = useState(true);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showCastModal, setShowCastModal] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
+  const [countdownValue, setCountdownValue] = useState<number | null>(null);
+  const [resetSignal, setResetSignal] = useState(0);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [activePartitionPages, setActivePartitionPages] = useState<PartitionPage[]>([]);
+  const [activeGuitarProBytes, setActiveGuitarProBytes] = useState<Uint8Array | null>(null);
+  const [activeGuitarProBase64, setActiveGuitarProBase64] = useState<string | undefined>(undefined);
+  const [activeGuitarProTooLarge, setActiveGuitarProTooLarge] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
 
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) || documents[0],
     [documents, activeDocId]
   );
+
+  const isPartitionDoc = activeDoc.kind === 'partition';
+  const isGuitarProDoc = activeDoc.kind === 'guitarpro';
+  const isScoreDoc = isPartitionDoc || isGuitarProDoc;
+  const docHasChords = useMemo(
+    () => !isScoreDoc && contentHasChords(activeDoc.content),
+    [isScoreDoc, activeDoc.content]
+  );
+
+  // Ordered valid setlist IDs
+  const validSetlistIds = useMemo(
+    () => setlist.filter((id) => documents.some((d) => d.id === id)),
+    [setlist, documents]
+  );
+  const setlistIndex = validSetlistIds.indexOf(activeDoc.id);
+  const hasPrevInSetlist = setlistIndex > 0;
+  const hasNextInSetlist = setlistIndex >= 0 && setlistIndex < validSetlistIds.length - 1;
+  const setlistPosition =
+    setlistIndex >= 0 ? `${setlistIndex + 1} / ${validSetlistIds.length}` : undefined;
+
+  const showNotice = useCallback((message: string) => {
+    setStatusNotice(message);
+    window.setTimeout(() => {
+      setStatusNotice((prev) => (prev === message ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Load partition page images from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    if (!isPartitionDoc) {
+      setActivePartitionPages([]);
+      return;
+    }
+    loadPartitionPages(activeDoc.id).then((pages) => {
+      if (!cancelled) setActivePartitionPages(pages);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDoc.id, isPartitionDoc]);
+
+  // Load Guitar Pro binary bytes from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    if (!isGuitarProDoc) {
+      setActiveGuitarProBytes(null);
+      setActiveGuitarProBase64(undefined);
+      setActiveGuitarProTooLarge(false);
+      return;
+    }
+    loadGuitarProFile(activeDoc.id).then((bytes) => {
+      if (cancelled) return;
+      setActiveGuitarProBytes(bytes);
+      if (bytes && bytes.length > 0 && bytes.length <= 1.5 * 1024 * 1024) {
+        setActiveGuitarProBase64(uint8ArrayToBase64(bytes));
+        setActiveGuitarProTooLarge(false);
+      } else {
+        setActiveGuitarProBase64(undefined);
+        setActiveGuitarProTooLarge(Boolean(bytes && bytes.length > 1.5 * 1024 * 1024));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDoc.id, isGuitarProDoc]);
 
   const parsedLines = useMemo(
     () => parseScriptLines(activeDoc?.content || ''),
@@ -83,29 +193,21 @@ function StudioApp() {
     [parsedLines]
   );
 
-  // Ensure activeLineIndex stays valid when changing document
   useEffect(() => {
+    if (isScoreDoc) return;
     if (readableIndices.length > 0 && !readableIndices.includes(activeLineIndex)) {
       setActiveLineIndex(readableIndices[0]);
     }
-  }, [readableIndices, activeLineIndex]);
+  }, [readableIndices, activeLineIndex, isScoreDoc]);
 
   // Persist locally
-  useEffect(() => {
-    saveLibrary(documents);
-  }, [documents]);
-
+  useEffect(() => saveLibrary(documents), [documents]);
+  useEffect(() => saveSetlist(setlist), [setlist]);
   useEffect(() => {
     if (activeDoc) saveActiveDocId(activeDoc.id);
   }, [activeDoc]);
-
-  useEffect(() => {
-    saveSettings(settings);
-  }, [settings]);
-
-  useEffect(() => {
-    saveRoomId(roomId);
-  }, [roomId]);
+  useEffect(() => saveSettings(settings), [settings]);
+  useEffect(() => saveRoomId(roomId), [roomId]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -124,26 +226,147 @@ function StudioApp() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  const cancelCountdown = useCallback(() => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownValue(null);
+  }, []);
+
+  useEffect(() => () => cancelCountdown(), [cancelCountdown]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (countdownValue !== null) {
+      cancelCountdown();
+      return;
+    }
+    if (isPlaying) {
+      setIsPlaying(false);
+      return;
+    }
+    if (settings.countdownSeconds > 0) {
+      let remaining = settings.countdownSeconds;
+      setCountdownValue(remaining);
+      countdownTimerRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          cancelCountdown();
+          setIsPlaying(true);
+        } else {
+          setCountdownValue(remaining);
+        }
+      }, 1000);
+    } else {
+      setIsPlaying(true);
+    }
+  }, [countdownValue, isPlaying, settings.countdownSeconds, cancelCountdown]);
+
+  const handleReachEnd = useCallback(() => setIsPlaying(false), []);
+
+  const handleSelectDoc = useCallback(
+    (docId: string, stayInView = false) => {
+      cancelCountdown();
+      setActiveDocId(docId);
+      setIsPlaying(false);
+      setScrollProgress(0);
+      setResetSignal((s) => s + 1);
+      const doc = documents.find((d) => d.id === docId);
+      if (doc?.kind === 'partition') {
+        setActiveLineIndex(0);
+      } else if (doc?.kind === 'guitarpro') {
+        setActiveLineIndex(doc.guitarProTrackIndex || 0);
+      } else if (doc) {
+        const nextIndices = getReadableLineIndices(parseScriptLines(doc.content));
+        setActiveLineIndex(nextIndices[0] ?? 0);
+      }
+      if (!stayInView) setView('remote');
+    },
+    [documents, cancelCountdown]
+  );
+
+  const handlePrevSetlistDoc = useCallback(() => {
+    const seq = validSetlistIds.length > 0 ? validSetlistIds : documents.map((d) => d.id);
+    const idx = seq.indexOf(activeDoc.id);
+    if (idx > 0) handleSelectDoc(seq[idx - 1], true);
+  }, [validSetlistIds, documents, activeDoc.id, handleSelectDoc]);
+
+  const handleNextSetlistDoc = useCallback(() => {
+    const seq = validSetlistIds.length > 0 ? validSetlistIds : documents.map((d) => d.id);
+    const idx = seq.indexOf(activeDoc.id);
+    if (idx >= 0 && idx < seq.length - 1) handleSelectDoc(seq[idx + 1], true);
+  }, [validSetlistIds, documents, activeDoc.id, handleSelectDoc]);
+
   const broadcastState = useMemo<BroadcastState>(
     () => ({
       docId: activeDoc.id,
       title: activeDoc.title,
       author: activeDoc.author,
       category: activeDoc.category,
+      kind: activeDoc.kind || 'text',
       content: activeDoc.content,
+      partitionPages: isPartitionDoc ? activePartitionPages : undefined,
+      guitarProDataBase64: isGuitarProDoc ? activeGuitarProBase64 : undefined,
+      guitarProTrackIndex: isGuitarProDoc ? activeDoc.guitarProTrackIndex || 0 : undefined,
+      guitarProFileName: isGuitarProDoc ? activeDoc.guitarProFileName : undefined,
+      guitarProTooLarge: isGuitarProDoc ? activeGuitarProTooLarge : undefined,
       isPlaying,
+      countdownValue,
       scrollProgress,
       activeLineIndex,
+      transpose: activeDoc.transpose || 0,
+      hasPrevInSetlist,
+      hasNextInSetlist,
+      setlistPosition,
       settings,
       updatedAt: Date.now(),
     }),
-    [activeDoc, isPlaying, scrollProgress, activeLineIndex, settings]
+    [
+      activeDoc,
+      isPartitionDoc,
+      isGuitarProDoc,
+      activePartitionPages,
+      activeGuitarProBase64,
+      activeGuitarProTooLarge,
+      isPlaying,
+      countdownValue,
+      scrollProgress,
+      activeLineIndex,
+      hasPrevInSetlist,
+      hasNextInSetlist,
+      setlistPosition,
+      settings,
+    ]
   );
+
+  const handleResetRef = useRef<() => void>(() => {});
+  const handleSpeedDeltaRef = useRef<(d: number) => void>(() => {});
+  const handleStepLineRef = useRef<(s: -1 | 1) => void>(() => {});
+  const handleTogglePlayRef = useRef(handleTogglePlay);
+  handleTogglePlayRef.current = handleTogglePlay;
+  const handlePrevDocRef = useRef(handlePrevSetlistDoc);
+  handlePrevDocRef.current = handlePrevSetlistDoc;
+  const handleNextDocRef = useRef(handleNextSetlistDoc);
+  handleNextDocRef.current = handleNextSetlistDoc;
 
   const handleRemoteCommand = useCallback(
     (command: string, payload?: unknown) => {
       if (command === 'togglePlay') {
-        setIsPlaying((p) => !p);
+        handleTogglePlayRef.current();
+      } else if (command === 'reset') {
+        handleResetRef.current();
+      } else if (command === 'speedDelta' && typeof payload === 'number') {
+        handleSpeedDeltaRef.current(payload);
+      } else if (command === 'stepLine' && (payload === -1 || payload === 1)) {
+        handleStepLineRef.current(payload);
+      } else if (command === 'prevDoc') {
+        handlePrevDocRef.current();
+      } else if (command === 'nextDoc') {
+        handleNextDocRef.current();
+      } else if (command === 'setMode' && (payload === 'teleprompter' || payload === 'karaoke')) {
+        setSettings((prev) => ({ ...prev, mode: payload }));
+      } else if (command === 'toggleInvert') {
+        setSettings((prev) => ({ ...prev, partitionInvert: !prev.partitionInvert }));
       } else if (command === 'jumpLine' && typeof payload === 'number') {
         setActiveLineIndex(payload);
         const pos = readableIndices.indexOf(payload);
@@ -171,14 +394,21 @@ function StudioApp() {
     onRemoteCommand: handleRemoteCommand,
   });
 
-  // Push full state whenever key document/settings/playback props change or a TV joins
+  // Push full state whenever key document/settings/playback props change or a device joins
   const lastBroadcastKeyRef = useRef('');
   useEffect(() => {
     const key = JSON.stringify({
       docId: broadcastState.docId,
       title: broadcastState.title,
+      kind: broadcastState.kind,
       content: broadcastState.content,
+      pageCount: broadcastState.partitionPages?.length || 0,
+      hasGpData: Boolean(broadcastState.guitarProDataBase64),
+      gpTrack: broadcastState.guitarProTrackIndex || 0,
       isPlaying: broadcastState.isPlaying,
+      countdownValue: broadcastState.countdownValue,
+      transpose: broadcastState.transpose,
+      setlistPosition: broadcastState.setlistPosition,
       settings: broadcastState.settings,
       tvCount,
       presentationConnected,
@@ -218,21 +448,46 @@ function StudioApp() {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const handleTogglePlay = useCallback(() => setIsPlaying((p) => !p), []);
-  const handleReachEnd = useCallback(() => setIsPlaying(false), []);
-
   const handleReset = useCallback(() => {
+    cancelCountdown();
     setIsPlaying(false);
     setScrollProgress(0);
-    const first = readableIndices[0] ?? 0;
+    setResetSignal((s) => s + 1);
+    const first = isGuitarProDoc
+      ? activeDoc.guitarProTrackIndex || 0
+      : isPartitionDoc
+        ? 0
+        : readableIndices[0] ?? 0;
     setActiveLineIndex(first);
     sendScroll(0, first);
-  }, [readableIndices, sendScroll]);
+  }, [cancelCountdown, isGuitarProDoc, isPartitionDoc, activeDoc.guitarProTrackIndex, readableIndices, sendScroll]);
+  handleResetRef.current = handleReset;
 
-  const handleSpeedDelta = useCallback((delta: number) => {
+  const handleSpeedDelta = useCallback(
+    (delta: number) => {
+      if (isGuitarProDoc) {
+        setSettings((prev) => ({
+          ...prev,
+          tabSpeed: Math.max(
+            0.4,
+            Math.min(1.8, Number(((prev.tabSpeed || 1) + (delta > 0 ? 0.1 : -0.1)).toFixed(2)))
+          ),
+        }));
+        return;
+      }
+      setSettings((prev) => ({
+        ...prev,
+        speed: Math.max(8, Math.min(200, prev.speed + delta)),
+      }));
+    },
+    [isGuitarProDoc]
+  );
+  handleSpeedDeltaRef.current = handleSpeedDelta;
+
+  const handleTabSpeedDelta = useCallback((delta: number) => {
     setSettings((prev) => ({
       ...prev,
-      speed: Math.max(10, Math.min(200, prev.speed + delta)),
+      tabSpeed: Math.max(0.4, Math.min(1.8, Number(((prev.tabSpeed || 1) + delta).toFixed(2)))),
     }));
   }, []);
 
@@ -250,8 +505,43 @@ function StudioApp() {
     }));
   }, []);
 
+  const handlePartitionZoomDelta = useCallback((delta: number) => {
+    setSettings((prev) => ({
+      ...prev,
+      partitionZoom: Math.max(45, Math.min(145, prev.partitionZoom + delta)),
+    }));
+  }, []);
+
+  const handleGuitarProTrackChange = useCallback(
+    (trackIndex: number) => {
+      setDocuments((prev) =>
+        prev.map((doc) =>
+          doc.id === activeDoc.id ? { ...doc, guitarProTrackIndex: trackIndex } : doc
+        )
+      );
+      setActiveLineIndex(trackIndex);
+    },
+    [activeDoc.id]
+  );
+
   const handleStepLine = useCallback(
     (step: -1 | 1) => {
+      if (isGuitarProDoc) {
+        const totalTracks = Math.max(1, activeDoc.trackCount || 1);
+        const curTrack = activeDoc.guitarProTrackIndex || 0;
+        const nextTrack = Math.max(0, Math.min(totalTracks - 1, curTrack + step));
+        handleGuitarProTrackChange(nextTrack);
+        return;
+      }
+      if (isPartitionDoc) {
+        const total = Math.max(1, activePartitionPages.length);
+        const nextPage = Math.max(0, Math.min(total - 1, activeLineIndex + step));
+        const nextProgress = total > 1 ? nextPage / (total - 1) : 0;
+        setActiveLineIndex(nextPage);
+        setScrollProgress(nextProgress);
+        sendScroll(nextProgress, nextPage);
+        return;
+      }
       if (readableIndices.length === 0) return;
       const curPos = readableIndices.indexOf(activeLineIndex);
       const nextPos = Math.max(
@@ -265,8 +555,19 @@ function StudioApp() {
       setScrollProgress(nextProgress);
       sendScroll(nextProgress, nextIdx);
     },
-    [readableIndices, activeLineIndex, sendScroll]
+    [
+      isGuitarProDoc,
+      activeDoc.trackCount,
+      activeDoc.guitarProTrackIndex,
+      handleGuitarProTrackChange,
+      isPartitionDoc,
+      activePartitionPages.length,
+      readableIndices,
+      activeLineIndex,
+      sendScroll,
+    ]
   );
+  handleStepLineRef.current = handleStepLine;
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -281,7 +582,7 @@ function StudioApp() {
     }
   }, []);
 
-  // Keyboard shortcuts for effortless live control
+  // Keyboard shortcuts
   useEffect(() => {
     const isTextEntryElement = (el: EventTarget | null): boolean => {
       if (!(el instanceof HTMLElement)) return false;
@@ -303,7 +604,6 @@ function StudioApp() {
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return;
-        // Avoid browser native button re-triggering Space on keyup
         if (document.activeElement instanceof HTMLButtonElement) {
           document.activeElement.blur();
         }
@@ -319,12 +619,26 @@ function StudioApp() {
         handleSpeedDelta(-8);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        if (e.shiftKey) handleFontSizeDelta(4);
-        else handleStepLine(-1);
+        if (e.shiftKey) {
+          if (isScoreDoc) handlePartitionZoomDelta(5);
+          else handleFontSizeDelta(4);
+        } else {
+          handleStepLine(-1);
+        }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (e.shiftKey) handleFontSizeDelta(-4);
-        else handleStepLine(1);
+        if (e.shiftKey) {
+          if (isScoreDoc) handlePartitionZoomDelta(-5);
+          else handleFontSizeDelta(-4);
+        } else {
+          handleStepLine(1);
+        }
+      } else if (e.key === 'ArrowLeft' && e.altKey) {
+        e.preventDefault();
+        handlePrevSetlistDoc();
+      } else if (e.key === 'ArrowRight' && e.altKey) {
+        e.preventDefault();
+        handleNextSetlistDoc();
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         void handleToggleFullscreen();
@@ -334,7 +648,7 @@ function StudioApp() {
         updateSettings({ flipVertical: !settings.flipVertical });
       } else if (e.key.toLowerCase() === 'r') {
         handleReset();
-      } else if (e.key.toLowerCase() === 'm') {
+      } else if (e.key.toLowerCase() === 'm' && !isScoreDoc) {
         updateSettings({
           mode: settings.mode === 'teleprompter' ? 'karaoke' : 'teleprompter',
         });
@@ -346,10 +660,14 @@ function StudioApp() {
   }, [
     showImportModal,
     showCastModal,
+    isScoreDoc,
     handleTogglePlay,
     handleSpeedDelta,
     handleFontSizeDelta,
+    handlePartitionZoomDelta,
     handleStepLine,
+    handlePrevSetlistDoc,
+    handleNextSetlistDoc,
     handleToggleFullscreen,
     updateSettings,
     handleReset,
@@ -358,24 +676,13 @@ function StudioApp() {
     settings.mode,
   ]);
 
-  const handleSelectDoc = (docId: string) => {
-    setActiveDocId(docId);
-    setIsPlaying(false);
-    setScrollProgress(0);
-    const doc = documents.find((d) => d.id === docId);
-    if (doc) {
-      const nextIndices = getReadableLineIndices(parseScriptLines(doc.content));
-      setActiveLineIndex(nextIndices[0] ?? 0);
-    }
-    setView('remote');
-  };
-
   const handleCreateNewDoc = () => {
     const created: PromptDocument = {
       id: `doc-${Date.now()}`,
       title: 'Nouveau texte',
       author: '',
       category: 'discours',
+      kind: 'text',
       content: '[Introduction]\nÉcrivez ou collez votre texte ici.',
       updatedAt: Date.now(),
     };
@@ -386,23 +693,55 @@ function StudioApp() {
     setView('editor');
   };
 
-  const handleImportDoc = (payload: {
-    title: string;
-    author: string;
-    category: DocumentCategory;
-    content: string;
-  }) => {
+  const handleImportDoc = (payload: ImportPayload) => {
+    const newId = `doc-${Date.now()}`;
+    const pages = payload.partitionPages || [];
     const created: PromptDocument = {
-      id: `doc-${Date.now()}`,
-      ...payload,
+      id: newId,
+      title: payload.title,
+      author: payload.author,
+      category: payload.category,
+      kind: payload.kind,
+      pageCount: payload.kind === 'partition' ? pages.length : undefined,
+      trackCount: payload.kind === 'guitarpro' ? payload.trackCount || 1 : undefined,
+      guitarProTrackIndex: payload.kind === 'guitarpro' ? 0 : undefined,
+      guitarProFileName: payload.kind === 'guitarpro' ? payload.guitarProFileName : undefined,
+      bpm: payload.bpm,
+      content: payload.content,
       updatedAt: Date.now(),
     };
+
+    if (payload.kind === 'guitarpro' && payload.guitarProData) {
+      setActivePartitionPages([]);
+      setActiveGuitarProBytes(payload.guitarProData);
+      if (payload.guitarProData.length <= 1.5 * 1024 * 1024) {
+        setActiveGuitarProBase64(uint8ArrayToBase64(payload.guitarProData));
+        setActiveGuitarProTooLarge(false);
+      } else {
+        setActiveGuitarProBase64(undefined);
+        setActiveGuitarProTooLarge(true);
+      }
+      void saveGuitarProFile(newId, payload.guitarProData);
+      setActiveLineIndex(0);
+    } else if (payload.kind === 'partition' && pages.length > 0) {
+      setActivePartitionPages(pages);
+      setActiveGuitarProBytes(null);
+      setActiveGuitarProBase64(undefined);
+      void savePartitionPages(newId, pages);
+      setActiveLineIndex(0);
+    } else {
+      setActivePartitionPages([]);
+      setActiveGuitarProBytes(null);
+      setActiveGuitarProBase64(undefined);
+      const nextIndices = getReadableLineIndices(parseScriptLines(payload.content));
+      setActiveLineIndex(nextIndices[0] ?? 0);
+    }
+
     setDocuments((prev) => [created, ...prev]);
-    setActiveDocId(created.id);
+    setActiveDocId(newId);
     setIsPlaying(false);
     setScrollProgress(0);
-    const nextIndices = getReadableLineIndices(parseScriptLines(created.content));
-    setActiveLineIndex(nextIndices[0] ?? 0);
+    setResetSignal((s) => s + 1);
     setView('remote');
   };
 
@@ -415,19 +754,35 @@ function StudioApp() {
   const handleDuplicateDoc = (docId: string) => {
     const source = documents.find((d) => d.id === docId);
     if (!source) return;
+    const copyId = `doc-${Date.now()}`;
     const copy: PromptDocument = {
       ...source,
-      id: `doc-${Date.now()}`,
+      id: copyId,
       title: `${source.title} (copie)`,
+      audioName: undefined,
       updatedAt: Date.now(),
     };
+    if (source.kind === 'partition') {
+      void loadPartitionPages(source.id).then((pages) => {
+        if (pages.length > 0) return savePartitionPages(copyId, pages);
+      });
+    } else if (source.kind === 'guitarpro') {
+      void loadGuitarProFile(source.id).then((bytes) => {
+        if (bytes && bytes.length > 0) return saveGuitarProFile(copyId, bytes);
+      });
+    }
     setDocuments((prev) => [copy, ...prev]);
   };
 
   const handleDeleteDoc = (docId: string) => {
     if (documents.length <= 1) return;
+    const target = documents.find((d) => d.id === docId);
+    if (target?.kind === 'partition') void deletePartitionPages(docId);
+    if (target?.kind === 'guitarpro') void deleteGuitarProFile(docId);
+    void deleteAudioTrack(docId);
     const next = documents.filter((d) => d.id !== docId);
     setDocuments(next);
+    setSetlist((prev) => prev.filter((id) => id !== docId));
     if (activeDocId === docId) {
       setActiveDocId(next[0].id);
       setIsPlaying(false);
@@ -435,15 +790,51 @@ function StudioApp() {
     }
   };
 
-  const handleRegenerateRoom = () => {
-    setRoomId(generateRoomCode());
+  const handleToggleSetlist = (docId: string) => {
+    setSetlist((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    );
   };
+
+  const handleMoveSetlistItem = (docId: string, direction: -1 | 1) => {
+    setSetlist((prev) => {
+      const idx = prev.indexOf(docId);
+      const nextIdx = idx + direction;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+      return copy;
+    });
+  };
+
+  const handleExportBackup = () => {
+    void exportFullBackup(documents, setlist, settings)
+      .then(() => showNotice('Sauvegarde exportée avec succès.'))
+      .catch(() => showNotice('Impossible d’exporter la sauvegarde.'));
+  };
+
+  const handleImportBackup = (file: File) => {
+    void importFullBackup(file)
+      .then((backup) => {
+        setDocuments(backup.documents);
+        setSetlist(backup.setlist);
+        if (backup.settings) setSettings((prev) => ({ ...prev, ...backup.settings }));
+        setActiveDocId(backup.documents[0].id);
+        setIsPlaying(false);
+        setScrollProgress(0);
+        showNotice(`Sauvegarde restaurée (${backup.documents.length} éléments).`);
+      })
+      .catch((err) => {
+        showNotice(err instanceof Error ? err.message : 'Sauvegarde invalide.');
+      });
+  };
+
+  const handleRegenerateRoom = () => setRoomId(generateRoomCode());
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0E0F12] text-[#F4F4F5]">
       {/* Strict 3-zone top navigation bar */}
       <header className="sticky top-0 z-40 flex h-16 items-center justify-between gap-8 border-b border-[#232630] bg-[#0E0F12]/95 px-5 backdrop-blur-md lg:px-7">
-        {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
           onClick={() => setView('remote')}
@@ -452,7 +843,6 @@ function StudioApp() {
           Téléprompteur Pro
         </button>
 
-        {/* Zone 2: Concise single-line navigation links */}
         <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
           {(
             [
@@ -466,9 +856,7 @@ function StudioApp() {
               type="button"
               onClick={() => setView(item.id)}
               className={`relative py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                view === item.id
-                  ? 'text-white'
-                  : 'text-[#A1A1AA] hover:text-white'
+                view === item.id ? 'text-white' : 'text-[#A1A1AA] hover:text-white'
               }`}
             >
               {item.label}
@@ -479,7 +867,6 @@ function StudioApp() {
           ))}
         </nav>
 
-        {/* Zone 3: Single primary action */}
         <button
           type="button"
           onClick={() => setShowCastModal(true)}
@@ -513,19 +900,33 @@ function StudioApp() {
       </div>
 
       {/* Main studio workspace */}
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-5 lg:px-7">
-        {/* Contextual studio sub-toolbar (not inside top header) */}
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-4 py-5 lg:px-7">
+        {/* Contextual studio sub-toolbar */}
         {view !== 'library' && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#A1A1AA]">
                 <span>
-                  {activeDoc.category === 'chanson'
-                    ? 'Chanson'
-                    : activeDoc.category === 'discours'
-                      ? 'Discours'
-                      : 'Animation'}
+                  {isGuitarProDoc
+                    ? `Guitar Pro · ${activeDoc.trackCount || 1} piste${
+                        (activeDoc.trackCount || 1) > 1 ? 's' : ''
+                      }`
+                    : activeDoc.category === 'chanson'
+                      ? 'Chanson'
+                      : activeDoc.category === 'partition'
+                        ? `Partition · ${activePartitionPages.length || activeDoc.pageCount || 1} page${
+                            (activePartitionPages.length || activeDoc.pageCount || 1) > 1 ? 's' : ''
+                          }`
+                        : activeDoc.category === 'discours'
+                          ? 'Discours'
+                          : 'Animation'}
                 </span>
+                {setlistPosition && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-[#D4D4D8]">Setlist {setlistPosition}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-[#D4D4D8]">{roomId}</span>
                 {(tvCount > 0 || presentationConnected) && (
@@ -533,8 +934,8 @@ function StudioApp() {
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1.5 font-medium text-emerald-400">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      {tvCount + (presentationConnected ? 1 : 0)} TV connectée
-                      {tvCount + (presentationConnected ? 1 : 0) > 1 ? 's' : ''}
+                      {tvCount + (presentationConnected ? 1 : 0)} appareil
+                      {tvCount + (presentationConnected ? 1 : 0) > 1 ? 's connectés' : ' connecté'}
                     </span>
                   </>
                 )}
@@ -545,6 +946,38 @@ function StudioApp() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {settings.metronomeEnabled && (
+                <MetronomeBadge
+                  bpm={activeDoc.bpm || settings.metronomeBpm}
+                  isPlaying={isPlaying}
+                  soundEnabled={settings.metronomeSound}
+                />
+              )}
+
+              {/* Quick Setlist Prev / Next buttons */}
+              <div className="inline-flex items-center rounded-lg border border-[#2C303B] bg-[#16181D] p-0.5">
+                <button
+                  type="button"
+                  onClick={handlePrevSetlistDoc}
+                  disabled={!hasPrevInSetlist && validSetlistIds.length > 0}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#D4D4D8] hover:bg-[#262932] hover:text-white disabled:opacity-30 cursor-pointer"
+                  title="Morceau précédent (Alt + ←)"
+                  aria-label="Morceau précédent"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextSetlistDoc}
+                  disabled={!hasNextInSetlist && validSetlistIds.length > 0}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#D4D4D8] hover:bg-[#262932] hover:text-white disabled:opacity-30 cursor-pointer"
+                  title="Morceau suivant (Alt + →)"
+                  aria-label="Morceau suivant"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowImportModal(true)}
@@ -576,7 +1009,7 @@ function StudioApp() {
 
         {/* Remote / Stage Preview View */}
         {view === 'remote' && (
-          <div className="flex flex-1 flex-col gap-4">
+          <div className="flex flex-1 flex-col gap-3.5">
             <div
               className={`grid flex-1 gap-5 ${
                 showSettings ? 'lg:grid-cols-[1fr_310px]' : 'grid-cols-1'
@@ -588,24 +1021,66 @@ function StudioApp() {
                 className={`relative flex flex-col overflow-hidden rounded-xl border border-[#262932] bg-black ${
                   isFullscreen
                     ? 'h-screen w-screen rounded-none border-0'
-                    : 'h-[58vh] min-h-[400px] max-h-[640px]'
+                    : 'h-[54vh] min-h-[380px] max-h-[600px]'
                 }`}
               >
-                <PromptCanvas
-                  title={activeDoc.title}
-                  content={activeDoc.content}
-                  isPlaying={isPlaying}
-                  scrollProgress={scrollProgress}
-                  activeLineIndex={activeLineIndex}
-                  settings={settings}
-                  isTVView={isFullscreen}
-                  onScrollChange={handleScrollChange}
-                  onLineClick={handleLineClick}
-                  onReachEnd={handleReachEnd}
-                  className="h-full w-full flex-1"
-                />
+                {isGuitarProDoc ? (
+                  <GuitarProCanvas
+                    title={activeDoc.title}
+                    fileData={activeGuitarProBytes}
+                    fileName={activeDoc.guitarProFileName}
+                    selectedTrackIndex={activeDoc.guitarProTrackIndex || 0}
+                    onTrackChange={handleGuitarProTrackChange}
+                    isPlaying={isPlaying}
+                    resetSignal={resetSignal}
+                    scrollProgress={scrollProgress}
+                    countdownValue={countdownValue}
+                    onCancelCountdown={cancelCountdown}
+                    settings={settings}
+                    isTVView={isFullscreen}
+                    onScrollChange={handleScrollChange}
+                    onPlaybackEnd={handleReachEnd}
+                    onTracksLoaded={(tracks, bpm) => {
+                      if (tracks.length !== activeDoc.trackCount || bpm !== activeDoc.bpm) {
+                        handleUpdateActiveDoc({ trackCount: tracks.length, bpm });
+                      }
+                    }}
+                    className="h-full w-full flex-1"
+                  />
+                ) : isPartitionDoc ? (
+                  <PartitionCanvas
+                    title={activeDoc.title}
+                    pages={activePartitionPages}
+                    isPlaying={isPlaying}
+                    scrollProgress={scrollProgress}
+                    activePageIndex={activeLineIndex}
+                    countdownValue={countdownValue}
+                    onCancelCountdown={cancelCountdown}
+                    settings={settings}
+                    isTVView={isFullscreen}
+                    onScrollChange={handleScrollChange}
+                    onReachEnd={handleReachEnd}
+                    className="h-full w-full flex-1"
+                  />
+                ) : (
+                  <PromptCanvas
+                    title={activeDoc.title}
+                    content={activeDoc.content}
+                    isPlaying={isPlaying}
+                    scrollProgress={scrollProgress}
+                    activeLineIndex={activeLineIndex}
+                    transpose={activeDoc.transpose || 0}
+                    countdownValue={countdownValue}
+                    onCancelCountdown={cancelCountdown}
+                    settings={settings}
+                    isTVView={isFullscreen}
+                    onScrollChange={handleScrollChange}
+                    onLineClick={handleLineClick}
+                    onReachEnd={handleReachEnd}
+                    className="h-full w-full flex-1"
+                  />
+                )}
 
-                {/* Compact floating fullscreen exit & play control when fullscreen is active */}
                 {isFullscreen && (
                   <div className="fixed bottom-6 right-6 z-40 flex items-center gap-2 rounded-xl border border-white/15 bg-black/75 p-2 backdrop-blur-md">
                     <button
@@ -630,22 +1105,39 @@ function StudioApp() {
 
               {/* Right Customization Inspector */}
               {showSettings && (
-                <div className="lg:h-[58vh] lg:min-h-[400px] lg:max-h-[640px] overflow-y-auto no-scrollbar">
-                  <SettingsDrawer settings={settings} onChange={updateSettings} />
+                <div className="lg:h-[54vh] lg:min-h-[380px] lg:max-h-[600px] overflow-y-auto no-scrollbar">
+                  <SettingsDrawer
+                    settings={settings}
+                    isPartition={isPartitionDoc}
+                    isGuitarPro={isGuitarProDoc}
+                    hasChords={docHasChords}
+                    transpose={activeDoc.transpose || 0}
+                    bpm={activeDoc.bpm}
+                    onTransposeChange={(next) => handleUpdateActiveDoc({ transpose: next })}
+                    onBpmChange={(next) => handleUpdateActiveDoc({ bpm: next })}
+                    onChange={updateSettings}
+                  />
                 </div>
               )}
             </div>
 
             {/* Bottom tactile Remote Control Console */}
             <RemoteControlBar
-              isPlaying={isPlaying}
+              isPlaying={isPlaying || countdownValue !== null}
               isFullscreen={isFullscreen}
+              isPartition={isPartitionDoc}
+              isGuitarPro={isGuitarProDoc}
               settings={settings}
               onTogglePlay={handleTogglePlay}
               onReset={handleReset}
               onSpeedDelta={handleSpeedDelta}
+              onTabSpeedDelta={handleTabSpeedDelta}
               onKaraokeTempoDelta={handleKaraokeTempoDelta}
               onFontSizeDelta={handleFontSizeDelta}
+              onPartitionZoomDelta={handlePartitionZoomDelta}
+              onTogglePartitionInvert={() =>
+                updateSettings({ partitionInvert: !settings.partitionInvert })
+              }
               onToggleFlipH={() =>
                 updateSettings({ flipHorizontal: !settings.flipHorizontal })
               }
@@ -658,68 +1150,156 @@ function StudioApp() {
               onNextLine={() => handleStepLine(1)}
             />
 
-            {/* Subtle keyboard shortcut legend */}
+            {/* Synced Audio Backing Track Bar (hidden for Guitar Pro which has its own synth) */}
+            {!isGuitarProDoc && (
+              <AudioTrackBar
+                docId={activeDoc.id}
+                audioName={activeDoc.audioName}
+                isPlaying={isPlaying}
+                resetSignal={resetSignal}
+                onAttachAudioName={(name) => handleUpdateActiveDoc({ audioName: name })}
+              />
+            )}
+
+            {/* Shortcut hints */}
             <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-xs text-[#71717A]">
               <span>Espace : Lecture / Pause</span>
-              <span>↑ / ↓ : Ligne</span>
-              <span>+ / - : Vitesse</span>
-              <span>Maj + ↑ / ↓ : Taille</span>
+              <span>↑ / ↓ : {isGuitarProDoc ? 'Piste' : isPartitionDoc ? 'Page' : 'Ligne'}</span>
+              <span>+ / - : {isGuitarProDoc ? 'Tempo' : 'Vitesse'}</span>
+              <span>Alt + ← / → : Setlist</span>
+              <span>Maj + ↑ / ↓ : {isScoreDoc ? 'Zoom' : 'Taille'}</span>
               <span>H / V : Inversion</span>
               <span>F : Plein écran</span>
-              <span>M : Mode Karaoké</span>
             </div>
           </div>
         )}
 
-        {/* Editor Split View (Live TV preview side-by-side) */}
-        {view === 'editor' && (
-          <div className="grid flex-1 gap-5 lg:grid-cols-2">
-            <EditorPanel
-              document={activeDoc}
-              onUpdate={handleUpdateActiveDoc}
-              onOpenImport={() => setShowImportModal(true)}
-              onGoToRemote={() => setView('remote')}
-            />
-            <div className="flex h-[64vh] min-h-[460px] max-h-[700px] flex-col gap-3">
-              <div className="relative flex-1 overflow-hidden rounded-xl border border-[#262932] bg-black">
-                <PromptCanvas
-                  title={activeDoc.title}
-                  content={activeDoc.content}
-                  isPlaying={isPlaying}
-                  scrollProgress={scrollProgress}
-                  activeLineIndex={activeLineIndex}
-                  settings={settings}
-                  onScrollChange={handleScrollChange}
-                  onLineClick={handleLineClick}
-                  onReachEnd={handleReachEnd}
-                  className="h-full w-full"
-                />
-              </div>
-              <div className="flex items-center justify-between rounded-lg border border-[#262932] bg-[#16181D] px-4 py-2.5 text-xs text-[#A1A1AA]">
-                <span>Aperçu TV en direct</span>
+        {/* Editor Split View */}
+        {view === 'editor' &&
+          (isScoreDoc ? (
+            <div className="grid flex-1 gap-5 lg:grid-cols-[360px_1fr]">
+              <div className="space-y-4 rounded-xl border border-[#262932] bg-[#16181D] p-5">
+                <h2 className="text-base font-semibold text-white">
+                  {isGuitarProDoc ? 'Infos Guitar Pro' : 'Infos de la partition'}
+                </h2>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[#A1A1AA]">Titre</span>
+                  <input
+                    type="text"
+                    value={activeDoc.title}
+                    onChange={(e) =>
+                      handleUpdateActiveDoc({ title: e.target.value, updatedAt: Date.now() })
+                    }
+                    className="w-full rounded-lg border border-[#2C303B] bg-[#0E0F12] px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[#A1A1AA]">
+                    Compositeur / Instrument / Tonalité
+                  </span>
+                  <input
+                    type="text"
+                    value={activeDoc.author}
+                    onChange={(e) =>
+                      handleUpdateActiveDoc({ author: e.target.value, updatedAt: Date.now() })
+                    }
+                    className="w-full rounded-lg border border-[#2C303B] bg-[#0E0F12] px-3 py-2 text-sm text-[#E4E4E7] outline-none focus:border-amber-500"
+                  />
+                </label>
                 <button
                   type="button"
-                  onClick={handleTogglePlay}
-                  className="inline-flex items-center gap-1.5 font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
+                  onClick={() => setView('remote')}
+                  className="w-full rounded-lg bg-amber-500 py-2.5 text-sm font-semibold text-[#0E0F12] hover:bg-amber-400 cursor-pointer"
                 >
-                  {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  <span>{isPlaying ? 'Mettre en pause' : 'Tester le défilement'}</span>
+                  Ouvrir dans la télécommande
                 </button>
               </div>
+              <div className="relative h-[64vh] min-h-[460px] max-h-[700px] overflow-hidden rounded-xl border border-[#262932] bg-black">
+                {isGuitarProDoc ? (
+                  <GuitarProCanvas
+                    title={activeDoc.title}
+                    fileData={activeGuitarProBytes}
+                    fileName={activeDoc.guitarProFileName}
+                    selectedTrackIndex={activeDoc.guitarProTrackIndex || 0}
+                    onTrackChange={handleGuitarProTrackChange}
+                    isPlaying={isPlaying}
+                    resetSignal={resetSignal}
+                    scrollProgress={scrollProgress}
+                    settings={settings}
+                    onScrollChange={handleScrollChange}
+                    onPlaybackEnd={handleReachEnd}
+                    className="h-full w-full"
+                  />
+                ) : (
+                  <PartitionCanvas
+                    title={activeDoc.title}
+                    pages={activePartitionPages}
+                    isPlaying={isPlaying}
+                    scrollProgress={scrollProgress}
+                    activePageIndex={activeLineIndex}
+                    settings={settings}
+                    onScrollChange={handleScrollChange}
+                    onReachEnd={handleReachEnd}
+                    className="h-full w-full"
+                  />
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="grid flex-1 gap-5 lg:grid-cols-2">
+              <EditorPanel
+                document={activeDoc}
+                onUpdate={handleUpdateActiveDoc}
+                onOpenImport={() => setShowImportModal(true)}
+                onGoToRemote={() => setView('remote')}
+              />
+              <div className="flex h-[64vh] min-h-[460px] max-h-[700px] flex-col gap-3">
+                <div className="relative flex-1 overflow-hidden rounded-xl border border-[#262932] bg-black">
+                  <PromptCanvas
+                    title={activeDoc.title}
+                    content={activeDoc.content}
+                    isPlaying={isPlaying}
+                    scrollProgress={scrollProgress}
+                    activeLineIndex={activeLineIndex}
+                    transpose={activeDoc.transpose || 0}
+                    settings={settings}
+                    onScrollChange={handleScrollChange}
+                    onLineClick={handleLineClick}
+                    onReachEnd={handleReachEnd}
+                    className="h-full w-full"
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-lg border border-[#262932] bg-[#16181D] px-4 py-2.5 text-xs text-[#A1A1AA]">
+                  <span>Aperçu TV en direct</span>
+                  <button
+                    type="button"
+                    onClick={handleTogglePlay}
+                    className="inline-flex items-center gap-1.5 font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
+                  >
+                    {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    <span>{isPlaying ? 'Mettre en pause' : 'Tester le défilement'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
 
-        {/* Library View */}
+        {/* Library & Setlist View */}
         {view === 'library' && (
           <LibraryPanel
             documents={documents}
+            setlist={setlist}
             activeDocId={activeDoc.id}
-            onSelect={handleSelectDoc}
+            onSelect={(id) => handleSelectDoc(id)}
             onCreateNew={handleCreateNewDoc}
             onOpenImport={() => setShowImportModal(true)}
             onDuplicate={handleDuplicateDoc}
             onDelete={handleDeleteDoc}
+            onToggleSetlist={handleToggleSetlist}
+            onMoveSetlistItem={handleMoveSetlistItem}
+            onClearSetlist={() => setSetlist([])}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
           />
         )}
       </main>
@@ -744,6 +1324,13 @@ function StudioApp() {
         onClose={() => setShowCastModal(false)}
         onRegenerateRoom={handleRegenerateRoom}
       />
+
+      {/* Status notice toast */}
+      {statusNotice && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-lg border border-amber-500/40 bg-[#1C1F26] px-4 py-2.5 text-xs font-medium text-amber-200 shadow-xl">
+          {statusNotice}
+        </div>
+      )}
 
       {/* Offline indicator */}
       {!isOnline && (

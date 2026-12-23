@@ -147,4 +147,30 @@ Le bout du monde est juste ici à l'heure
 Où le matin dessine nos sourires
 On a tout le temps de choisir nos désirs`,
   },
+  {
+    id: 'doc-accords-guitare',
+    title: 'Sur la Route du Sud (Accords)',
+    author: 'Guitare & Voix · ChordPro',
+    category: 'chanson',
+    bpm: 104,
+    transpose: 0,
+    updatedAt: Date.now() - 1000 * 60 * 15,
+    content: `[Couplet 1]
+[Am]Le moteur ronronne au [F]lever du jour
+[C]La valise est prête pour [G]un long détour
+[Am]On laisse derrière le [F]bruit de la gare
+[C]Et les rendez-vous [G]toujours en retard
+
+[Refrain]
+[F]Roule vers le soleil, [C]ouvre les fenêtres
+[G]Chante à pleine voix tout [Am]ce qui nous reste
+[F]Un peu de poussière et [C]la mer au loin
+[G]C’est notre maison au [Am]bout du chemin
+
+[Couplet 2]
+[Am]À chaque village un [F]café en terrasse
+[C]Une vieille guitare qui [G]prend de la place
+[Am]Des airs qu’on invente à [F]la tombée du soir
+[C]Juste quatre accords pour [G]y croire`,
+  },
 ];

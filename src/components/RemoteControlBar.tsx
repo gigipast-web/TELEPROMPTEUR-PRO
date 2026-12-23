@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Contrast,
   FastForward,
   FlipHorizontal2,
   FlipVertical2,
@@ -17,12 +18,17 @@ import { DisplayMode, PromptSettings } from '../types';
 interface RemoteControlBarProps {
   isPlaying: boolean;
   isFullscreen: boolean;
+  isPartition?: boolean;
+  isGuitarPro?: boolean;
   settings: PromptSettings;
   onTogglePlay: () => void;
   onReset: () => void;
   onSpeedDelta: (delta: number) => void;
+  onTabSpeedDelta?: (delta: number) => void;
   onKaraokeTempoDelta: (delta: number) => void;
   onFontSizeDelta: (delta: number) => void;
+  onPartitionZoomDelta?: (delta: number) => void;
+  onTogglePartitionInvert?: () => void;
   onToggleFlipH: () => void;
   onToggleFlipV: () => void;
   onToggleFullscreen: () => void;
@@ -34,12 +40,17 @@ interface RemoteControlBarProps {
 export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
   isPlaying,
   isFullscreen,
+  isPartition = false,
+  isGuitarPro = false,
   settings,
   onTogglePlay,
   onReset,
   onSpeedDelta,
+  onTabSpeedDelta,
   onKaraokeTempoDelta,
   onFontSizeDelta,
+  onPartitionZoomDelta,
+  onTogglePartitionInvert,
   onToggleFlipH,
   onToggleFlipV,
   onToggleFullscreen,
@@ -47,11 +58,12 @@ export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
   onPrevLine,
   onNextLine,
 }) => {
-  const isKaraokeAuto = settings.mode === 'karaoke' && settings.karaokeAutoLines;
+  const isScore = isPartition || isGuitarPro;
+  const isKaraokeAuto = !isScore && settings.mode === 'karaoke' && settings.karaokeAutoLines;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#262932] bg-[#16181D] px-4 py-3">
-      {/* Left: Transport & Line Jump */}
+      {/* Left: Transport & Step */}
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -82,8 +94,20 @@ export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
             type="button"
             onClick={onPrevLine}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#A1A1AA] hover:bg-[#232630] hover:text-white transition-colors cursor-pointer"
-            title="Ligne précédente"
-            aria-label="Ligne précédente"
+            title={
+              isGuitarPro
+                ? 'Piste précédente'
+                : isPartition
+                  ? 'Page précédente'
+                  : 'Ligne précédente'
+            }
+            aria-label={
+              isGuitarPro
+                ? 'Piste précédente'
+                : isPartition
+                  ? 'Page précédente'
+                  : 'Ligne précédente'
+            }
           >
             <ChevronUp className="h-4 w-4" />
           </button>
@@ -91,21 +115,39 @@ export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
             type="button"
             onClick={onNextLine}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#A1A1AA] hover:bg-[#232630] hover:text-white transition-colors cursor-pointer"
-            title="Ligne suivante"
-            aria-label="Ligne suivante"
+            title={
+              isGuitarPro
+                ? 'Piste suivante'
+                : isPartition
+                  ? 'Page suivante'
+                  : 'Ligne suivante'
+            }
+            aria-label={
+              isGuitarPro
+                ? 'Piste suivante'
+                : isPartition
+                  ? 'Page suivante'
+                  : 'Ligne suivante'
+            }
           >
             <ChevronDown className="h-4 w-4" />
           </button>
         </div>
       </div>
 
-      {/* Center: Speed & Font Size */}
+      {/* Center: Speed & Size/Zoom */}
       <div className="flex flex-wrap items-center gap-3">
         {/* Speed control */}
         <div className="flex items-center gap-1 rounded-lg border border-[#2C303B] bg-[#121419] px-1.5 py-1">
           <button
             type="button"
-            onClick={() => (isKaraokeAuto ? onKaraokeTempoDelta(0.4) : onSpeedDelta(-8))}
+            onClick={() =>
+              isGuitarPro
+                ? onTabSpeedDelta?.(-0.1)
+                : isKaraokeAuto
+                  ? onKaraokeTempoDelta(0.4)
+                  : onSpeedDelta(-8)
+            }
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#D4D4D8] hover:bg-[#232630] hover:text-white transition-colors cursor-pointer"
             title="Ralentir (-)"
             aria-label="Ralentir"
@@ -113,11 +155,21 @@ export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
             <Rewind className="h-3.5 w-3.5" />
           </button>
           <span className="min-w-[66px] text-center font-mono text-xs font-medium text-[#F4F4F5] tabular-nums">
-            {isKaraokeAuto ? `${settings.karaokeTempo.toFixed(1)} s/l` : `${settings.speed} px/s`}
+            {isGuitarPro
+              ? `${Math.round((settings.tabSpeed || 1) * 100)} %`
+              : isKaraokeAuto
+                ? `${settings.karaokeTempo.toFixed(1)} s/l`
+                : `${settings.speed} px/s`}
           </span>
           <button
             type="button"
-            onClick={() => (isKaraokeAuto ? onKaraokeTempoDelta(-0.4) : onSpeedDelta(8))}
+            onClick={() =>
+              isGuitarPro
+                ? onTabSpeedDelta?.(0.1)
+                : isKaraokeAuto
+                  ? onKaraokeTempoDelta(-0.4)
+                  : onSpeedDelta(8)
+            }
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#D4D4D8] hover:bg-[#232630] hover:text-white transition-colors cursor-pointer"
             title="Accélérer (+)"
             aria-label="Accélérer"
@@ -126,54 +178,70 @@ export const RemoteControlBar: React.FC<RemoteControlBarProps> = ({
           </button>
         </div>
 
-        {/* Font size A- / A+ */}
+        {/* Font size A-/A+ or Partition/Tab zoom -/+ */}
         <div className="flex items-center gap-1 rounded-lg border border-[#2C303B] bg-[#121419] px-1.5 py-1">
           <button
             type="button"
-            onClick={() => onFontSizeDelta(-4)}
+            onClick={() => (isScore ? onPartitionZoomDelta?.(-10) : onFontSizeDelta(-4))}
             className="inline-flex h-8 px-2.5 items-center justify-center rounded-md text-xs font-semibold text-[#D4D4D8] hover:bg-[#232630] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Réduire le texte"
+            title={isScore ? 'Dézoomer' : 'Réduire le texte'}
           >
-            A-
+            {isScore ? 'Zoom -' : 'A-'}
           </button>
           <span className="min-w-[44px] text-center font-mono text-xs font-medium text-[#F4F4F5] tabular-nums">
-            {settings.fontSize}
+            {isScore ? `${settings.partitionZoom}%` : settings.fontSize}
           </span>
           <button
             type="button"
-            onClick={() => onFontSizeDelta(4)}
+            onClick={() => (isScore ? onPartitionZoomDelta?.(10) : onFontSizeDelta(4))}
             className="inline-flex h-8 px-2.5 items-center justify-center rounded-md text-xs font-semibold text-[#D4D4D8] hover:bg-[#232630] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title="Agrandir le texte"
+            title={isScore ? 'Zoomer' : 'Agrandir le texte'}
           >
-            A+
+            {isScore ? 'Zoom +' : 'A+'}
           </button>
         </div>
 
-        {/* Mode segmented toggle */}
-        <div className="flex items-center rounded-lg border border-[#2C303B] bg-[#121419] p-1">
+        {/* Mode toggle or Night Mode for partition / Guitar Pro */}
+        {isScore ? (
           <button
             type="button"
-            onClick={() => onModeChange('teleprompter')}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              settings.mode === 'teleprompter'
-                ? 'bg-[#262932] text-white'
-                : 'text-[#A1A1AA] hover:text-white'
+            onClick={onTogglePartitionInvert}
+            className={`inline-flex h-10 items-center gap-2 rounded-lg border px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              settings.partitionInvert
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                : 'border-[#2C303B] bg-[#121419] text-[#D4D4D8] hover:bg-[#232630] hover:text-white'
             }`}
+            title="Inverser fond blanc / noir pour la scène"
           >
-            Téléprompteur
+            <Contrast className="h-3.5 w-3.5" />
+            <span>Mode nuit</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onModeChange('karaoke')}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              settings.mode === 'karaoke'
-                ? 'bg-amber-500/20 text-amber-300'
-                : 'text-[#A1A1AA] hover:text-white'
-            }`}
-          >
-            Karaoké
-          </button>
-        </div>
+        ) : (
+          <div className="flex items-center rounded-lg border border-[#2C303B] bg-[#121419] p-1">
+            <button
+              type="button"
+              onClick={() => onModeChange('teleprompter')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                settings.mode === 'teleprompter'
+                  ? 'bg-[#262932] text-white'
+                  : 'text-[#A1A1AA] hover:text-white'
+              }`}
+            >
+              Téléprompteur
+            </button>
+            <button
+              type="button"
+              onClick={() => onModeChange('karaoke')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                settings.mode === 'karaoke'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-[#A1A1AA] hover:text-white'
+              }`}
+            >
+              Karaoké
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Right: Mirror flips & Fullscreen */}

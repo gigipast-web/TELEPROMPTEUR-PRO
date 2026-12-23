@@ -90,3 +90,20 @@ input[type="range"].studio-slider::-moz-range-thumb {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* alphaTab Guitar Pro playback cursors */
+.alphatab-surface .at-cursor-bar {
+  background: rgba(245, 158, 11, 0.14);
+}
+.alphatab-surface .at-selection div {
+  background: rgba(245, 158, 11, 0.22);
+}
+.alphatab-surface .at-cursor-beat {
+  background: #f59e0b;
+  width: 3px;
+}
+.alphatab-surface .at-highlight * {
+  fill: #d97706;
+  stroke: #d97706;
+}
+

@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Maximize2, Minimize2, Play, Pause, Tv, Wifi } from 'lucide-react';
 import { BroadcastState, DEFAULT_SETTINGS } from '../types';
 import { useBroadcastSync } from '../hooks/useBroadcastSync';
+import { base64ToUint8Array } from '../utils/guitarProStore';
 import { PromptCanvas } from './PromptCanvas';
+import { PartitionCanvas } from './PartitionCanvas';
+import { GuitarProCanvas } from './GuitarProCanvas';
 
 export const TVReceiverView: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
@@ -51,6 +54,17 @@ export const TVReceiverView: React.FC = () => {
       onRemotePatch: handleRemotePatch,
       onRemoteScroll: handleRemoteScroll,
     });
+
+  const guitarProBytes = useMemo(() => {
+    if (remoteState?.kind !== 'guitarpro' || !remoteState.guitarProDataBase64) {
+      return null;
+    }
+    try {
+      return base64ToUint8Array(remoteState.guitarProDataBase64);
+    } catch {
+      return null;
+    }
+  }, [remoteState?.kind, remoteState?.docId, remoteState?.guitarProDataBase64]);
 
   useEffect(() => {
     if (roomId && wsConnected) {
@@ -154,16 +168,45 @@ export const TVReceiverView: React.FC = () => {
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black text-white">
       {remoteState ? (
-        <PromptCanvas
-          title={remoteState.title}
-          content={remoteState.content}
-          isPlaying={remoteState.isPlaying}
-          scrollProgress={remoteState.scrollProgress}
-          activeLineIndex={remoteState.activeLineIndex}
-          settings={remoteState.settings || DEFAULT_SETTINGS}
-          isTVView
-          onLineClick={(idx) => sendCommand('jumpLine', idx)}
-        />
+        remoteState.kind === 'guitarpro' ? (
+          <GuitarProCanvas
+            title={remoteState.title}
+            fileData={guitarProBytes}
+            fileName={remoteState.guitarProFileName}
+            selectedTrackIndex={remoteState.guitarProTrackIndex || 0}
+            isPlaying={remoteState.isPlaying}
+            scrollProgress={remoteState.scrollProgress}
+            countdownValue={remoteState.countdownValue ?? null}
+            settings={remoteState.settings || DEFAULT_SETTINGS}
+            tooLargeForCast={remoteState.guitarProTooLarge}
+            isTVView
+            defaultMuted
+          />
+        ) : remoteState.kind === 'partition' ? (
+          <PartitionCanvas
+            title={remoteState.title}
+            pages={remoteState.partitionPages || []}
+            isPlaying={remoteState.isPlaying}
+            scrollProgress={remoteState.scrollProgress}
+            activePageIndex={remoteState.activeLineIndex}
+            countdownValue={remoteState.countdownValue ?? null}
+            settings={remoteState.settings || DEFAULT_SETTINGS}
+            isTVView
+          />
+        ) : (
+          <PromptCanvas
+            title={remoteState.title}
+            content={remoteState.content}
+            isPlaying={remoteState.isPlaying}
+            scrollProgress={remoteState.scrollProgress}
+            activeLineIndex={remoteState.activeLineIndex}
+            transpose={remoteState.transpose || 0}
+            countdownValue={remoteState.countdownValue ?? null}
+            settings={remoteState.settings || DEFAULT_SETTINGS}
+            isTVView
+            onLineClick={(idx) => sendCommand('jumpLine', idx)}
+          />
+        )
       ) : (
         <div className="flex h-full w-full flex-col items-center justify-center px-6 text-center">
           <Wifi className="h-10 w-10 text-amber-400" />

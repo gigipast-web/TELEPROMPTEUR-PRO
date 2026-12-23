@@ -1,4 +1,5 @@
 import { ScriptLine } from '../types';
+import { isChordToken, stripChords } from './chordPro';
 
 const SECTION_PATTERN = /^\[(.+)\]$/;
 
@@ -7,10 +8,11 @@ export function parseScriptLines(content: string): ScriptLine[] {
   return rawLines.map((line, index) => {
     const trimmed = line.trim();
     const isEmpty = trimmed.length === 0;
-    const isSection = !isEmpty && SECTION_PATTERN.test(trimmed);
+    const sectionMatch = !isEmpty ? trimmed.match(SECTION_PATTERN) : null;
+    const isSection = Boolean(sectionMatch && !isChordToken(sectionMatch[1]));
     return {
       index,
-      text: isSection ? trimmed.replace(SECTION_PATTERN, '$1') : line,
+      text: isSection && sectionMatch ? sectionMatch[1] : line,
       isSection,
       isEmpty,
     };
@@ -22,7 +24,7 @@ export function getReadableLineIndices(lines: ScriptLine[]): number[] {
 }
 
 export function countWords(content: string): number {
-  const cleaned = content.replace(/\[[^\]]+\]/g, ' ').trim();
+  const cleaned = stripChords(content).replace(/\[[^\]]+\]/g, ' ').trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).length;
 }
