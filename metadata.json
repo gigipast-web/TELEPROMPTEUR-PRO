@@ -1,0 +1,6 @@
+{
+  "name": "Téléprompteur Pro",
+  "description": "Téléprompteur multimédia professionnel avec mode karaoké, import Word/PDF/TXT, bibliothèque de chansons et diffusion en direct sur TV en Wi-Fi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
