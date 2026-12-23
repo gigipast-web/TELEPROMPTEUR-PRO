@@ -23,6 +23,9 @@ interface GuitarProCanvasProps {
   onCancelCountdown?: () => void;
   isTVView?: boolean;
   defaultMuted?: boolean;
+  muted?: boolean;
+  onMutedChange?: (muted: boolean) => void;
+  soundUnlockSignal?: number;
   tooLargeForCast?: boolean;
   onScrollChange?: (progress: number, trackIndex: number) => void;
   onPlaybackEnd?: () => void;
@@ -51,6 +54,9 @@ export const GuitarProCanvas: React.FC<GuitarProCanvasProps> = ({
   onCancelCountdown,
   isTVView = false,
   defaultMuted = false,
+  muted,
+  onMutedChange,
+  soundUnlockSignal = 0,
   tooLargeForCast = false,
   onScrollChange,
   onPlaybackEnd,
@@ -69,7 +75,18 @@ export const GuitarProCanvas: React.FC<GuitarProCanvasProps> = ({
   const [tempoBpm, setTempoBpm] = useState<number>(120);
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(0);
   const [endTimeMs, setEndTimeMs] = useState<number>(0);
-  const [isMuted, setIsMuted] = useState<boolean>(defaultMuted);
+  const [internalMuted, setInternalMuted] = useState<boolean>(defaultMuted);
+  const isMuted = typeof muted === 'boolean' ? muted : internalMuted;
+
+  const setMutedValue = useCallback(
+    (next: boolean) => {
+      if (typeof muted !== 'boolean') {
+        setInternalMuted(next);
+      }
+      onMutedChange?.(next);
+    },
+    [muted, onMutedChange]
+  );
 
   const onPlaybackEndRef = useRef(onPlaybackEnd);
   onPlaybackEndRef.current = onPlaybackEnd;
@@ -94,6 +111,22 @@ export const GuitarProCanvas: React.FC<GuitarProCanvasProps> = ({
     if (!api) return;
     api.masterVolume = isMuted ? 0 : 1;
   }, [isMuted]);
+
+  // Explicitly unlock Web Audio output after a user gesture (needed on TV browsers)
+  useEffect(() => {
+    if (soundUnlockSignal === 0) return;
+    const api = apiRef.current;
+    if (!api) return;
+    try {
+      api.player?.output?.activate();
+      api.masterVolume = isMutedRef.current ? 0 : 1;
+      if (isPlayingRef.current && api.isReadyForPlayback) {
+        api.play();
+      }
+    } catch {
+      // Ignore if audio context cannot be activated yet
+    }
+  }, [soundUnlockSignal]);
 
   // Initialize alphaTab and load the binary Guitar Pro file
   useEffect(() => {
@@ -264,6 +297,11 @@ export const GuitarProCanvas: React.FC<GuitarProCanvasProps> = ({
     const api = apiRef.current;
     if (!api || !isPlayerReady) return;
     if (isPlaying) {
+      try {
+        api.player?.output?.activate();
+      } catch {
+        // Ignore if autoplay blocks activation before gesture
+      }
       api.play();
     } else {
       api.pause();
@@ -438,7 +476,7 @@ export const GuitarProCanvas: React.FC<GuitarProCanvasProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setIsMuted((m) => !m)}
+              onClick={() => setMutedValue(!isMuted)}
               className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-300 hover:bg-white/15 hover:text-white cursor-pointer"
               title={isMuted ? 'Activer le son' : 'Couper le son'}
               aria-label={isMuted ? 'Activer le son' : 'Couper le son'}

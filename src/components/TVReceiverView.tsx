@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Maximize2, Minimize2, Play, Pause, Tv, Wifi } from 'lucide-react';
+import { Maximize2, Minimize2, Play, Pause, Tv, Volume2, VolumeX, Wifi } from 'lucide-react';
 import { BroadcastState, DEFAULT_SETTINGS } from '../types';
 import { useBroadcastSync } from '../hooks/useBroadcastSync';
 import { base64ToUint8Array } from '../utils/guitarProStore';
@@ -16,6 +16,9 @@ export const TVReceiverView: React.FC = () => {
   const [remoteState, setRemoteState] = useState<BroadcastState | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [tvMuted, setTvMuted] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [soundUnlockSignal, setSoundUnlockSignal] = useState(0);
 
   const handleRemoteState = useCallback((state: BroadcastState) => {
     setRemoteState(state);
@@ -72,7 +75,7 @@ export const TVReceiverView: React.FC = () => {
     }
   }, [roomId, wsConnected, requestState]);
 
-  // Auto-hide hover controls after 3s of mouse inactivity
+  // Auto-hide hover controls after 3s of mouse inactivity and unlock TV audio on first interaction
   useEffect(() => {
     let timer = window.setTimeout(() => setControlsVisible(false), 3000);
     const wake = () => {
@@ -80,12 +83,20 @@ export const TVReceiverView: React.FC = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => setControlsVisible(false), 3000);
     };
+    const unlockAudio = () => {
+      setAudioUnlocked(true);
+      setSoundUnlockSignal((n) => n + 1);
+    };
     window.addEventListener('mousemove', wake);
     window.addEventListener('touchstart', wake);
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('mousemove', wake);
       window.removeEventListener('touchstart', wake);
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
     };
   }, []);
 
@@ -180,7 +191,9 @@ export const TVReceiverView: React.FC = () => {
             settings={remoteState.settings || DEFAULT_SETTINGS}
             tooLargeForCast={remoteState.guitarProTooLarge}
             isTVView
-            defaultMuted
+            muted={tvMuted}
+            onMutedChange={setTvMuted}
+            soundUnlockSignal={soundUnlockSignal}
           />
         ) : remoteState.kind === 'partition' ? (
           <PartitionCanvas
@@ -220,6 +233,21 @@ export const TVReceiverView: React.FC = () => {
         </div>
       )}
 
+      {/* Subtle button when TV browser needs one click to unlock Guitar Pro audio */}
+      {remoteState?.kind === 'guitarpro' && !audioUnlocked && !tvMuted && (
+        <button
+          type="button"
+          onClick={() => {
+            setAudioUnlocked(true);
+            setSoundUnlockSignal((n) => n + 1);
+          }}
+          className="fixed bottom-5 left-5 z-30 inline-flex items-center gap-2 rounded-xl border border-amber-500/50 bg-[#0E0F12]/90 px-4 py-2.5 text-xs font-semibold text-amber-300 shadow-xl backdrop-blur-md hover:bg-[#1C1F26] cursor-pointer"
+        >
+          <Volume2 className="h-4 w-4" />
+          <span>Activer le son sur la TV</span>
+        </button>
+      )}
+
       {/* Subtle transient TV overlay bar on hover/touch */}
       <div
         className={`fixed bottom-5 right-5 z-30 flex items-center gap-2 rounded-xl border border-white/15 bg-black/75 px-3 py-2 backdrop-blur-md transition-opacity duration-300 ${
@@ -232,6 +260,29 @@ export const TVReceiverView: React.FC = () => {
           )}
           {roomId}
         </span>
+
+        {remoteState?.kind === 'guitarpro' && (
+          <button
+            type="button"
+            onClick={() => {
+              const nextMuted = !tvMuted;
+              setTvMuted(nextMuted);
+              if (!nextMuted) {
+                setAudioUnlocked(true);
+                setSoundUnlockSignal((n) => n + 1);
+              }
+            }}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
+              tvMuted
+                ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                : 'bg-white/10 text-white hover:bg-white/20'
+            }`}
+            title={tvMuted ? 'Activer le son TV' : 'Couper le son TV'}
+            aria-label={tvMuted ? 'Activer le son TV' : 'Couper le son TV'}
+          >
+            {tvMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+        )}
 
         {remoteState && (
           <button
